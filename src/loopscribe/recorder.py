@@ -16,6 +16,7 @@ from rich.console import Console
 from loopscribe.audio.source import AudioSource
 from loopscribe.capture import AudioCapture
 from loopscribe.constants import RECORD_FLUSH_SECONDS, SAMPLE_RATE, UI_REFRESH_SECONDS
+from loopscribe.output import warning_text
 from loopscribe.progress import RecordingReporter
 
 # 標準ライブラリの wave が書く PCM のヘッダ(RIFF + fmt + data)
@@ -187,4 +188,4 @@ class Recorder:
         if self._on_warning is not None:
             self._on_warning(message)
         else:
-            self._console.print(f"[yellow]警告:[/yellow] {message}")
+            self._console.print(warning_text(message), soft_wrap=True)

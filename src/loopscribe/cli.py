@@ -20,6 +20,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.text import Text
 
 from loopscribe.audio.source import AudioSource
 from loopscribe.audio.wavfile import WavFileSource
@@ -50,9 +51,11 @@ from loopscribe.output import (
     ConsoleSink,
     MultiSink,
     TxtSink,
+    error_text,
     normalize_output_name,
     print_safely,
     unique_output_path,
+    warning_text,
 )
 from loopscribe.pipeline import PipelineProgress, TranscriptionPipeline
 from loopscribe.progress import (
@@ -147,7 +150,7 @@ def _make_console() -> Console:
 
 def _print_settings_warnings(console: Console, settings: Settings) -> None:
     for message in settings.warnings:
-        console.print(f"[yellow]警告:[/yellow] {message}")
+        console.print(warning_text(message), soft_wrap=True)
 
 
 def resolve_model(console: Console, model: ModelName | None) -> str:
@@ -185,7 +188,8 @@ def resolve_output_path(console: Console, output_dir: Path, stem: str, suffix: s
     path = unique_output_path(output_dir, stem, suffix)
     if path.name != f"{stem}{suffix}":
         console.print(
-            f"[yellow]警告:[/yellow] {stem}{suffix} は既にあるため、{path.name} に保存します。"
+            warning_text(f"{stem}{suffix} は既にあるため、{path.name} に保存します。"),
+            soft_wrap=True,
         )
     return path
 
@@ -199,7 +203,7 @@ def _resolve_named_output(
     try:
         stem = normalize_output_name(output_name)
     except InvalidOutputNameError as exc:
-        console.print(f"[red]エラー:[/red] {exc}")
+        console.print(error_text(exc), soft_wrap=True)
         raise typer.Exit(1) from exc
     return resolve_output_path(console, output_dir, stem, suffix)
 
@@ -210,12 +214,12 @@ def _open_loopback_source(console: Console, device: str | None) -> AudioSource:
         wasapi = _load_wasapi()
         return wasapi.open_loopback_source(device)
     except FatalStartupError as exc:
-        console.print(f"[red]エラー:[/red] {exc}")
+        console.print(error_text(exc), soft_wrap=True)
         if "デバイス" in str(exc):
             console.print("`loopscribe devices` で一覧を確認してください。")
         raise typer.Exit(1) from exc
     except Exception as exc:
-        console.print(f"[red]エラー:[/red] 音声デバイスの開始に失敗しました: {exc}")
+        console.print(error_text(f"音声デバイスの開始に失敗しました: {exc}"), soft_wrap=True)
         console.print("`loopscribe devices` で一覧を確認してください。")
         raise typer.Exit(1) from exc
 
@@ -267,7 +271,7 @@ def _load_transcriber(console: Console, model_name: str) -> tuple[ModelSpec, Tra
         spec = get_model(model_name)
         model_path = spec.ensure()
     except (ValueError, ModelUnavailableError) as exc:
-        console.print(f"[red]エラー:[/red] {exc}")
+        console.print(error_text(exc), soft_wrap=True)
         return None
 
     with model_loading_status(console, model_name=spec.repo_id):
@@ -327,7 +331,7 @@ def run_transcription(
         console, stop, first_message="録音を止め、残りを処理します...", on_force_exit=sink.close
     ):
         console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
-        console.print(f"出力: {txt_path}")
+        console.print(Text(f"出力: {txt_path}"), soft_wrap=True)
 
         progress = PipelineProgress()
         with ProgressReporter(console) as reporter:
@@ -384,8 +388,10 @@ def run_file_transcription(
         interrupt=user_interrupt,
     ):
         console.print(f"文字起こしを開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
-        console.print(f"入力: {input_path} (音声 {format_duration(total_seconds)})")
-        console.print(f"出力: {txt_sink.path}")
+        console.print(
+            Text(f"入力: {input_path} (音声 {format_duration(total_seconds)})"), soft_wrap=True
+        )
+        console.print(Text(f"出力: {txt_sink.path}"), soft_wrap=True)
 
         progress = PipelineProgress()
         with ProgressReporter(console, total_seconds=total_seconds) as reporter:
@@ -417,7 +423,7 @@ def run_file_transcription(
             message = f"失敗したため、結果が欠けている可能性があります({amount}): {txt_sink.path}"
         else:
             message = f"文字起こしを終了しました: {txt_sink.path}"
-        print_safely(console, message, plain=message)
+        print_safely(console, Text(message), plain=message)
         return code
 
 
@@ -453,17 +459,17 @@ def run_recording(
     except OSError as exc:
         with contextlib.suppress(Exception):
             source.close()
-        console.print(f"[red]エラー:[/red] wav を作成できません: {exc}")
+        console.print(error_text(f"wav を作成できません: {exc}"), soft_wrap=True)
         return 1
 
     with _handle_sigint(console, stop, first_message="録音を止め、ファイルを確定します..."):
         console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
-        console.print(f"出力: {wav_path}")
+        console.print(Text(f"出力: {wav_path}"), soft_wrap=True)
 
         with RecordingReporter(console) as reporter:
             recorder = Recorder(source, writer, stop_event=stop, console=console, reporter=reporter)
             code = recorder.run()
-        console.print(f"録音を終了しました: {wav_path}")
+        console.print(Text(f"録音を終了しました: {wav_path}"), soft_wrap=True)
         return code
 
 
@@ -472,13 +478,13 @@ def download_model_cmd(model: ModelOption = None) -> None:
     """モデルを事前に取得する。"""
     console = _make_console()
     spec = get_model(resolve_model(console, model))
-    console.print(f"モデルを取得します: {spec.repo_id}")
+    console.print(Text(f"モデルを取得します: {spec.repo_id}"), soft_wrap=True)
     try:
         path = spec.download()
     except ModelUnavailableError as exc:
-        console.print(f"[red]エラー:[/red] {exc}")
+        console.print(error_text(exc), soft_wrap=True)
         raise typer.Exit(1) from exc
-    console.print(f"取得完了: {path}")
+    console.print(Text(f"取得完了: {path}"), soft_wrap=True)
 
 
 @app.command("devices")
@@ -491,10 +497,10 @@ def devices_cmd() -> None:
         devices = wasapi.list_output_devices()
         wasapi.print_device_list(devices, console=console)
     except FatalStartupError as exc:
-        console.print(f"[red]エラー:[/red] {exc}")
+        console.print(error_text(exc), soft_wrap=True)
         raise typer.Exit(1) from exc
     except Exception as exc:
-        console.print(f"[red]エラー:[/red] デバイス一覧の取得に失敗しました: {exc}")
+        console.print(error_text(f"デバイス一覧の取得に失敗しました: {exc}"), soft_wrap=True)
         raise typer.Exit(1) from exc
 
 
@@ -508,13 +514,15 @@ def _show_settings(console: Console, settings: Settings) -> None:
         # 権限が無いなどで有無が分からないときは、付けない(理由は下の警告に出る)
         exists = True
     missing = "" if exists else "(未作成)"
-    console.print(f"設定ファイル: {settings.path}{missing}")
+    console.print(Text(f"設定ファイル: {settings.path}{missing}"), soft_wrap=True)
     _print_settings_warnings(console, settings)
     for item in ITEMS:
         source = "設定ファイル" if item.key in settings.values else "既定"
         value = settings.value_of(item.key)
-        console.print(f"{item.key} = {value}  (出所: {source} / 既定値: {item.default})")
-        console.print(f"    {item.description}")
+        console.print(
+            Text(f"{item.key} = {value}  (出所: {source} / 既定値: {item.default})"), soft_wrap=True
+        )
+        console.print(Text(f"    {item.description}"), soft_wrap=True)
 
 
 @app.command("config")
@@ -540,19 +548,21 @@ def config_cmd(
 
     key, sep, value = assignment.partition("=")
     if not sep:
-        console.print("[red]エラー:[/red] `項目名=値` の形式で指定してください: " + assignment)
+        console.print(
+            error_text(f"`項目名=値` の形式で指定してください: {assignment}"), soft_wrap=True
+        )
         raise typer.Exit(1)
     key = key.strip()
     value = value.strip()
     try:
         write_item(path, key, value or None)
     except ConfigError as exc:
-        console.print(f"[red]エラー:[/red] {exc}")
+        console.print(error_text(exc), soft_wrap=True)
         raise typer.Exit(1) from exc
     if value:
-        console.print(f"更新しました: {key} = {value}({path})")
+        console.print(Text(f"更新しました: {key} = {value}({path})"), soft_wrap=True)
     else:
-        console.print(f"{key} を既定に戻しました({path})")
+        console.print(Text(f"{key} を既定に戻しました({path})"), soft_wrap=True)
 
 
 @app.command("start")
@@ -604,12 +614,12 @@ def transcribe_cmd(
     console = _make_console()
     model_name = resolve_model(console, model)
     if not filename.is_file():
-        console.print(f"[red]エラー:[/red] 入力ファイルがありません: {filename}")
+        console.print(error_text(f"入力ファイルがありません: {filename}"), soft_wrap=True)
         raise typer.Exit(1)
     try:
         source = WavFileSource(filename)
     except (wave.Error, EOFError, ValueError, OSError) as exc:
-        console.print(f"[red]エラー:[/red] wav を読み込めません: {filename}: {exc}")
+        console.print(error_text(f"wav を読み込めません: {filename}: {exc}"), soft_wrap=True)
         raise typer.Exit(1) from exc
 
     try:

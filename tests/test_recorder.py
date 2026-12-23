@@ -210,3 +210,22 @@ def test_recorder_stop_while_source_silent_finalizes(tmp_path: Path) -> None:
     assert not runner.is_alive(), "stop 後に録音が終了しない"
     assert result == [0]
     assert abs(_read_wav(out)[1].size - 16_000) <= 10
+
+
+def test_recorder_warning_keeps_brackets(tmp_path: Path) -> None:
+    class FailingWriter(WavWriter):
+        def write(self, samples: np.ndarray) -> None:
+            raise OSError("[/tmp/x]")
+
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0, sample_rate=16_000, channels=1)
+    stream = StringIO()
+    recorder = Recorder(
+        WavFileSource(wav),
+        FailingWriter(tmp_path / "out.wav"),
+        stop_event=threading.Event(),
+        console=Console(file=stream, force_terminal=False, width=200),
+        ui_refresh_seconds=0.05,
+    )
+    assert recorder.run() == 1
+    assert "[/tmp/x]" in stream.getvalue()

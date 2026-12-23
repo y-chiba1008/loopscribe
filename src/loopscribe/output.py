@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Protocol, TextIO
 
 from rich.console import Console
+from rich.text import Text
 
 from loopscribe.constants import OUTPUT_ENCODING, OUTPUT_NAME_STRIP_SUFFIXES
 from loopscribe.errors import InvalidOutputNameError
@@ -21,10 +22,20 @@ _PATH_SEPARATORS = ("/", "\\")
 OUTPUT_ERRORS = (Exception, SystemExit)
 
 
-def print_safely(console: Console, markup: str, *, plain: str) -> bool:
-    """`markup` をコンソールに出す。出せなければ `plain` を標準エラー出力に出して False を返す。"""
+def error_text(message: object) -> Text:
+    """「エラー:」を付けたコンソール表示。`message` の角括弧などは書式として解釈しない。"""
+    return Text.assemble(("エラー:", "red"), " ", str(message))
+
+
+def warning_text(message: object) -> Text:
+    """「警告:」を付けたコンソール表示。`message` の角括弧などは書式として解釈しない。"""
+    return Text.assemble(("警告:", "yellow"), " ", str(message))
+
+
+def print_safely(console: Console, text: Text, *, plain: str) -> bool:
+    """`text` をコンソールに出す。出せなければ `plain` を標準エラー出力に出して False を返す。"""
     try:
-        console.print(markup)
+        console.print(text, soft_wrap=True)
     except OUTPUT_ERRORS:
         pass
     else:
@@ -126,7 +137,10 @@ class ConsoleSink:
         text = segment.text.strip()
         if not text:
             return
-        self._console.print(format_line(segment.start, text))
+        # 本文は書式として解釈せず、そのまま出す。非TTYでも1セグメント1行にする(折り返さない)
+        self._console.print(
+            format_line(segment.start, text), markup=False, emoji=False, soft_wrap=True
+        )
 
     def close(self) -> None:
         return

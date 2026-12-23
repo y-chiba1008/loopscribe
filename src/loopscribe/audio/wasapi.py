@@ -165,10 +165,14 @@ def print_device_list(
     console.print("出力デバイス(ループバック対象):")
     for device in devices:
         mark = "*" if device.is_default else " "
+        # デバイス名の角括弧などを、書式として解釈させない
         console.print(
             f"  {mark} [{device.index:>3}] {device.name}"
             f"  {device.sample_rate}Hz  {device.channels}ch"
-            f"  (loopback [{device.loopback_index}])"
+            f"  (loopback [{device.loopback_index}])",
+            markup=False,
+            emoji=False,
+            soft_wrap=True,
         )
     console.print("  (* = 既定の出力デバイス。--device には番号または名前の一部を指定)")
 
