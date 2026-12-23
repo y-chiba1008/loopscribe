@@ -14,6 +14,9 @@ CHUNK_SECONDS = 30.0
 OVERLAP_SECONDS = 3.0
 MIN_TAIL_SECONDS = 1.0
 
+# AudioBuffer が1ブロックに保持するサンプル数(10秒分)
+BUFFER_BLOCK_SAMPLES = SAMPLE_RATE * 10
+
 # WASAPI ループバックのコールバックバッファ長(フレーム数)
 WASAPI_FRAMES_PER_BUFFER = 512
 # キュー待ちのタイムアウト(ストリーム停止検知用)

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import threading
+from collections import deque
 
 import numpy as np
 from numpy.typing import NDArray
+
+from loopscribe.constants import BUFFER_BLOCK_SAMPLES
 
 
 class AudioBuffer:
@@ -13,12 +16,20 @@ class AudioBuffer:
 
     サンプル位置は録音開始からの絶対インデックス。処理済み区間は
     `trim_before` で解放する(次チャンクの重なり分は残す)。
+
+    追記の時間が保持量に比例しないように、`block_samples` の固定長ブロックに分けて持つ。
+    解放はブロック単位なので、trim 済みのサンプルが最大で1ブロック分メモリに残る。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, block_samples: int = BUFFER_BLOCK_SAMPLES) -> None:
+        if block_samples <= 0:
+            raise ValueError("block_samples は 1 以上であること")
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._data = np.empty(0, dtype=np.int16)
+        self._block_samples = block_samples
+        self._blocks: deque[NDArray[np.int16]] = deque()
+        # 先頭ブロックの絶対サンプル位置
+        self._base = 0
         self._origin = 0
         self._total = 0
         self._closed = False
@@ -50,8 +61,15 @@ class AudioBuffer:
                 raise ValueError("close 済みの AudioBuffer には追記できない")
             if samples.size == 0:
                 return
-            self._data = np.concatenate((self._data, samples))
-            self._total += samples.size
+            written = 0
+            while written < samples.size:
+                index, offset = divmod(self._total - self._base, self._block_samples)
+                if index == len(self._blocks):
+                    self._blocks.append(np.empty(self._block_samples, dtype=np.int16))
+                n = min(samples.size - written, self._block_samples - offset)
+                self._blocks[index][offset : offset + n] = samples[written : written + n]
+                written += n
+                self._total += n
             self._cond.notify_all()
 
     def read(self, start: int, end: int) -> NDArray[np.int16]:
@@ -63,9 +81,14 @@ class AudioBuffer:
                 raise ValueError(f"start={start} は trim 済み(origin={self._origin})より前")
             if end > self._total:
                 raise ValueError(f"end={end} は total_samples={self._total} を超える")
-            relative_start = start - self._origin
-            relative_end = end - self._origin
-            return self._data[relative_start:relative_end].copy()
+            result = np.empty(end - start, dtype=np.int16)
+            copied = 0
+            while copied < result.size:
+                index, offset = divmod(start + copied - self._base, self._block_samples)
+                n = min(result.size - copied, self._block_samples - offset)
+                result[copied : copied + n] = self._blocks[index][offset : offset + n]
+                copied += n
+            return result
 
     def trim_before(self, sample: int) -> None:
         """sample 未満のデータを破棄する。sample が origin 以下なら何もしない。"""
@@ -76,8 +99,9 @@ class AudioBuffer:
                 return
             if sample > self._total:
                 raise ValueError(f"sample={sample} は total_samples={self._total} を超える")
-            relative = sample - self._origin
-            self._data = self._data[relative:].copy()
+            while self._base + self._block_samples <= sample:
+                self._blocks.popleft()
+                self._base += self._block_samples
             self._origin = sample
 
     def wait_for(self, n_samples: int, timeout: float | None = None) -> bool:

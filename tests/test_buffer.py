@@ -109,3 +109,43 @@ def test_append_after_close_raises() -> None:
     buf.close()
     with pytest.raises(ValueError):
         buf.append(_i16(1))
+
+
+def test_blocks_boundaries_match_contiguous_array() -> None:
+    """ブロックをまたぐ追記・読み出し・解放が、連続した配列と同じ結果になる。"""
+    buf = AudioBuffer(block_samples=4)
+    expected = np.arange(100, dtype=np.int16)
+    appended = 0
+    trimmed = 0
+    for size in (1, 3, 4, 5, 9, 2, 8, 0, 13, 4):
+        buf.append(expected[appended : appended + size])
+        appended += size
+        np.testing.assert_array_equal(buf.read(trimmed, appended), expected[trimmed:appended])
+        np.testing.assert_array_equal(
+            buf.read(appended - 1, appended), expected[appended - 1 : appended]
+        )
+        trimmed = max(trimmed, appended - 6)
+        buf.trim_before(trimmed)
+        assert buf.held_samples == appended - trimmed
+    buf.trim_before(appended)
+    buf.append(expected[appended : appended + 7])
+    np.testing.assert_array_equal(
+        buf.read(appended, appended + 7), expected[appended : appended + 7]
+    )
+
+
+def test_trim_before_releases_blocks() -> None:
+    buf = AudioBuffer(block_samples=4)
+    buf.append(np.zeros(40, dtype=np.int16))
+    buf.trim_before(38)
+    assert len(buf._blocks) == 1
+    buf.trim_before(40)
+    assert len(buf._blocks) == 0
+
+
+def test_append_copies_samples() -> None:
+    buf = AudioBuffer()
+    samples = _i16(1, 2, 3)
+    buf.append(samples)
+    samples[:] = 0
+    np.testing.assert_array_equal(buf.read(0, 3), _i16(1, 2, 3))

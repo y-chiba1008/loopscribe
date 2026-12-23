@@ -20,6 +20,7 @@ from loopscribe.constants import SAMPLE_RATE
 class AudioCapture:
     """capture スレッドで AudioSource を読み、変換したサンプルを `on_samples` に渡す。
 
+    停止の指示があればソースを閉じ、取得済みのブロックを最後まで読んでから終える。
     取得に失敗したら、警告を出して `stop_event` をセットし、`failed` を立てる。
     スレッドの終わりにソースを閉じて、`on_finish` を呼ぶ。
     """
@@ -58,9 +59,9 @@ class AudioCapture:
         self._thread.join(timeout=timeout)
 
     def close_source_if_stopped(self) -> None:
-        """停止の指示があれば、ソースを1回だけ閉じる(メインスレッドから呼ぶ)。
+        """停止の指示があれば、ソースを閉じる(メインスレッドと capture スレッドから呼ぶ)。
 
-        無音時の WASAPI はブロックを返さず、capture 側が停止に気づけないため。
+        無音時の WASAPI はブロックを返さず、capture 側が停止に気づけないので、メインからも呼ぶ。
         """
         if not self._stop_event.is_set() or self._source_closed:
             return
@@ -76,8 +77,8 @@ class AudioCapture:
         )
         try:
             for block in self._source:
-                if self._stop_event.is_set():
-                    break
+                # 閉じると取得が止まり、取得済みのブロックを返し終えると反復が終わる
+                self.close_source_if_stopped()
                 self._emit(converter.convert(block))
             # 停止または EOF: リサンプラをフラッシュ
             self._emit(
