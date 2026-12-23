@@ -171,7 +171,8 @@ Windowsでは `join()` などをタイムアウトなしで呼ぶとシグナル
 
 停止の流れ(`start`。`record` は§6.9、`transcribe` は§6.10):
 
-1. Ctrl+C 1回目 → `stop_event` をセット → captureが終了(ストリームを閉じる)→ `AudioBuffer.close()` →
+1. Ctrl+C 1回目 → `stop_event` をセット → captureがストリームを閉じて取得を止め、取得済みで未読の音声を
+   最後まで読み切って終了 → `AudioBuffer.close()` →
    transcribeが残りを処理(末尾の端数チャンクを含む)→ Sinkを閉じて終了。
 2. Ctrl+C 2回目 → Sinkをflush → `os._exit(130)`(推論スレッドをデーモンにしても、終了処理でハングする恐れがあるため)。
 
@@ -187,6 +188,7 @@ Windowsでは `join()` などをタイムアウトなしで呼ぶとシグナル
   `Transcriber` の生成(`load`)。`models.MODELS` に名前で登録する。
 - `AudioBuffer`: int16 / 16kHz / モノラルのサンプルを保持する。`append`、`total_samples`、`read(start, end)`、
   `trim_before(sample)`、`wait_for(n_samples, timeout)`、`close()`。スレッドセーフにする。
+  追記の時間が保持量に比例しないように、固定長(`BUFFER_BLOCK_SAMPLES`)のブロックに分けて持つ。
 - `Sink`(Protocol): `write(segment_abs)`、`close()`。コンソール出力とtxt出力を実装する。
 
 ### 6.4 音声の取得と変換
@@ -305,7 +307,7 @@ AudioSource ──► AudioCapture(convert)──► WavWriter(16kHz・モノラ
 - 1時間で約115MB。WAV の4GB上限まで約37時間。`transcribe` でそのまま読める。
 - WASAPI が無音の間データを返さないデバイスでは、無音の区間が詰まる(§6.4)。`start` のタイムスタンプと同じ基準なので、そのままにする。
 - 表示は `録音 HH:MM:SS  ファイル 12.3MB`(richのスピナー付き)。標準出力がTTYでない場合は出さない。
-- Ctrl+C 1回目: 録音を止めてファイルを確定し、終了コード0。2回目: 即時終了(130。flush 済みの分までは読める)。
+- Ctrl+C 1回目: 録音を止め、取得済みで未読の音声を書き切ってファイルを確定し、終了コード0。2回目: 即時終了(130。flush 済みの分までは読める)。
 - デバイスの切断などで取得が失敗した場合: 警告を出してファイルを確定し、終了コード1(§9)。
 
 ### 6.10 wavファイルの文字起こし(`transcribe`。Issue #35)
@@ -343,6 +345,7 @@ AudioSource ──► AudioCapture(convert)──► WavWriter(16kHz・モノラ
 | `UI_REFRESH_SECONDS` / `SIGNAL_POLL_SECONDS` | 0.5 / 0.2 | |
 | `FILE_READ_AHEAD_SECONDS` | `2 * CHUNK_SECONDS`(60) | `transcribe` の先読みの上限(§6.10)。`CHUNK_SECONDS` 以上にする |
 | `RECORD_FLUSH_SECONDS` | 1.0 | `record` で、この秒数ぶん溜まるごとに wav へ書いて flush する(§6.9) |
+| `BUFFER_BLOCK_SAMPLES` | `SAMPLE_RATE * 10`(10秒分) | `AudioBuffer` の1ブロックの長さ |
 | `OUTPUT_NAME_FORMAT` | `loopscribe_%Y%m%d_%H%M%S` | `-n` 未指定時の出力名(拡張子なし) |
 | `TRANSCRIPT_SUFFIX` | `.txt` | 文字起こしの出力の拡張子 |
 | `RECORDING_SUFFIX` | `.wav` | 録音(`record`)の出力の拡張子 |
@@ -484,3 +487,4 @@ RTF>1のモデルを選ぶ場合は、想定する録音時間と、終了後に
 | 24 | 本文の出力の書き込みに失敗したら、録音を停止して終了コード1にする。バックログは処理し、失敗していない出力先(コンソール・txt)には書き続ける(Issue #47) | `record` の書き込み失敗と同じく停止する。取得の失敗(#15)と同じくバックログを処理すると、txt が書けない場合はコンソールに、コンソールが使えない場合は txt に、録音済みの内容を残せる |
 | 25 | 配布が取り下げられた `av` 18.1.0 は、`uv.lock` を 18.1.1 に更新するだけにする。`pyproject.toml` と `scripts/bench_models.py` の指定からは除外しない | ユーザー確認済み(Issue #71)。取り下げられた版は、版を完全一致で指定しない限り、依存を新しく解決するときには選ばれない |
 | 26 | `scripts/bench_models.py` の既定は、本体に合わせる。kotoba-whisper は `BatchedInferencePipeline`(`batch_size=1`、15秒クリップ、時刻トークンあり)で、本体と同じコミットを取得し `alignment_heads` を修正して測る。スレッド数は論理コア数の半分にする | ユーザー確認済み(Issue #58)。引数を付けずに測った結果を、本番の見積もりに使えるようにする。スクリプトは単体で動かすので、本体の値は写しを持つ |
+| 27 | `start` と `record` は、停止時に取得済みの音声を最後まで読み切る。`AudioBuffer` は固定長のブロックで持ち、追記の時間が保持量に比例しないようにする。`transcribe` の Ctrl+C は残りを処理しないままにする(Issue #45) | ユーザー確認済み(Issue #45)。「未処理の音声は破棄しない」という決定に合わせる。高速化だけでは、欠ける量が減ってもゼロにならない。キューに溜まっていた分だけ、停止に時間がかかることは受け入れる |

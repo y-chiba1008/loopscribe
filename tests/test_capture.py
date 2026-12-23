@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import threading
+from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 from numpy.typing import NDArray
 
+from loopscribe.audio.wasapi import OutputDeviceInfo, WasapiLoopbackSource
 from loopscribe.capture import AudioCapture
 
 
@@ -84,3 +87,59 @@ def test_close_source_if_stopped_closes_once() -> None:
     capture.close_source_if_stopped()
     capture.close_source_if_stopped()
     assert source.closed == 1
+
+
+def _backlogged_wasapi_source(n_blocks: int) -> WasapiLoopbackSource:
+    """取得済みで未読のブロックがキューに溜まった状態の WASAPI ソース(実デバイスは使わない)。"""
+    info = OutputDeviceInfo(
+        index=1,
+        name="Speakers",
+        sample_rate=16_000,
+        channels=1,
+        is_default=True,
+        loopback_index=101,
+        loopback_name="Speakers [Loopback]",
+        loopback_sample_rate=16_000,
+        loopback_channels=1,
+    )
+    source = WasapiLoopbackSource(info, queue_poll_seconds=0.05)
+    source._ensure_started = lambda: None  # type: ignore[method-assign]
+    source._stream = MagicMock()
+    for _ in range(n_blocks):
+        source._queue.put(np.zeros(160, dtype="<i2").tobytes())
+    return source
+
+
+@pytest.mark.parametrize("closed_by_main", [False, True])
+def test_stop_reads_all_acquired_blocks(closed_by_main: bool) -> None:
+    """停止の時点でキューに溜まっていた音声は、捨てずに最後まで読む。"""
+    stop = threading.Event()
+    source = _backlogged_wasapi_source(50)
+    received: list[NDArray[np.int16]] = []
+    capture = AudioCapture(source, received.append, stop_event=stop, on_warning=pytest.fail)
+    stop.set()
+    if closed_by_main:
+        capture.close_source_if_stopped()
+    _run(capture)
+    assert sum(s.size for s in received) == 50 * 160
+    assert capture.failed is False
+
+
+def test_stop_stops_acquiring() -> None:
+    """停止の後は、取得を止める(音声が届き続けても、反復が終わる)。"""
+    stop = threading.Event()
+    source = _backlogged_wasapi_source(1)
+    source._pyaudio_mod = MagicMock()
+    received: list[NDArray[np.int16]] = []
+
+    def on_samples(samples: NDArray[np.int16]) -> None:
+        received.append(samples)
+        # 読むたびに次のブロックが届く(再生中の音声)
+        source._callback(np.zeros(160, dtype="<i2").tobytes(), 160, None, 0)
+        if len(received) == 3:
+            stop.set()
+
+    capture = AudioCapture(source, on_samples, stop_event=stop, on_warning=pytest.fail)
+    _run(capture)
+    # 停止の時点で取得済みだった1ブロックまで読んで終わる
+    assert sum(s.size for s in received) == 4 * 160

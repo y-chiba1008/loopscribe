@@ -258,6 +258,8 @@ def test_pipeline_stop_event_ends_capture_and_flushes(tmp_path: Path) -> None:
                 if i >= 5:
                     stop.set()
                 yield np.zeros((1_600, 1), dtype=np.float32)
+                if self.closed:
+                    break
 
         def close(self) -> None:
             self.closed = True
@@ -289,7 +291,7 @@ def test_pipeline_stop_event_ends_capture_and_flushes(tmp_path: Path) -> None:
     )
     assert pipeline.run() == 0
     assert source.closed is True
-    # stop 後も「現在のブロック」は処理されるので、全量よりは少ない
+    # close されると反復が終わるので、全量よりは少ない
     assert source.blocks_yielded < 200
     assert progress.recorded_seconds > 0
 
@@ -358,7 +360,7 @@ def test_pipeline_stop_while_source_silent_flushes_and_exits() -> None:
 
 
 class _CountingSource:
-    """0.1秒のブロックを `n_blocks` 個返す。返した数を数える。"""
+    """0.1秒のブロックを `n_blocks` 個返す。返した数を数える。close されたら終える。"""
 
     sample_rate = 16_000
     channels = 1
@@ -366,14 +368,17 @@ class _CountingSource:
     def __init__(self, n_blocks: int) -> None:
         self._n_blocks = n_blocks
         self.blocks_yielded = 0
+        self._closed = False
 
     def __iter__(self):
         for _ in range(self._n_blocks):
+            if self._closed:
+                break
             self.blocks_yielded += 1
             yield np.zeros((1_600, 1), dtype=np.float32)
 
     def close(self) -> None:
-        return None
+        self._closed = True
 
 
 class _GatedTranscriber(FakeTranscriber):

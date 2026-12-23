@@ -143,14 +143,15 @@ def test_recorder_write_failure_stops_and_exits_1(tmp_path: Path) -> None:
 
         def __init__(self) -> None:
             self.blocks = 0
+            self.closed = False
 
         def __iter__(self):
-            while True:
+            while not self.closed:
                 self.blocks += 1
                 yield np.zeros((1_600, 1), dtype=np.float32)
 
         def close(self) -> None:
-            return None
+            self.closed = True
 
     class FailingWriter(WavWriter):
         def write(self, samples: np.ndarray) -> None:
