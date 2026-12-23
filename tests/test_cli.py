@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import threading
@@ -687,3 +688,24 @@ def test_download_model_uses_config_default_model(
     result = runner.invoke(app, ["download-model"])
     assert result.exit_code == 0
     assert called == ["kotoba"]
+
+
+def test_config_does_not_crash_when_file_cannot_be_stated(
+    monkeypatch: pytest.MonkeyPatch, config_file: Path
+) -> None:
+    original = Path.stat
+
+    def fail_stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == config_file:
+            raise PermissionError("denied")
+        return original(self, follow_symlinks=follow_symlinks)
+
+    def fail_read(*args: object, **kwargs: object) -> str:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    result = runner.invoke(app, ["config"])
+    assert result.exit_code == 0
+    assert "警告" in result.stdout
+    assert "未作成" not in result.stdout

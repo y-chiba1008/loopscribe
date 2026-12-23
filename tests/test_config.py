@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -158,7 +160,7 @@ def test_write_item_does_not_overwrite_broken_file(tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
         write_item(path, DEFAULT_MODEL_KEY, "kotoba")
     assert path.read_text(encoding="utf-8") == "this is = not [valid\n"
-    assert not path.with_name("config.toml.tmp").exists()
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize(
@@ -208,3 +210,35 @@ def test_write_item_updates_symlink_target(tmp_path: Path, target_exists: bool) 
 
     assert link.is_symlink()
     assert read_raw(target) == {DEFAULT_MODEL_KEY: "kotoba"}
+
+
+def test_write_item_removes_temporary_file_on_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('default-model = "small"\n', encoding="utf-8")
+    existing = tmp_path / "config.toml.tmp"
+    existing.write_text("keep", encoding="utf-8")
+
+    def fail_replace(*args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(ConfigError, match="書けません"):
+        write_item(path, DEFAULT_MODEL_KEY, "kotoba")
+    assert sorted(tmp_path.iterdir()) == [path, existing]
+    assert existing.read_text(encoding="utf-8") == "keep"
+    assert read_raw(path) == {DEFAULT_MODEL_KEY: "small"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX のパーミッションを確認する")
+def test_write_item_keeps_permissions(tmp_path: Path) -> None:
+    target = tmp_path / "target.toml"
+    target.write_text('default-model = "small"\n', encoding="utf-8")
+    target.chmod(0o600)
+    link = tmp_path / "config.toml"
+    link.symlink_to(target)
+
+    write_item(link, DEFAULT_MODEL_KEY, "kotoba")
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600

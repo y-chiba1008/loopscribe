@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
 import sys
 import tomllib
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -157,11 +160,28 @@ def write_item(path: Path, key: str, value: str | None) -> None:
 
     try:
         # リンクそのものを置き換えないように、実体のパスに対して書く
-        target = path.resolve()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # 途中で失敗しても元のファイルが壊れないように、一時ファイルに書いてから置き換える
-        tmp_path = target.with_name(target.name + ".tmp")
-        tmp_path.write_text(tomli_w.dumps(raw), encoding=OUTPUT_ENCODING)
-        os.replace(tmp_path, target)
+        _replace_file(path.resolve(), tomli_w.dumps(raw))
     except OSError as exc:
         raise ConfigError(f"設定ファイルを書けません: {path}: {exc}") from exc
+
+
+def _replace_file(target: Path, text: str) -> None:
+    """`target` の内容を `text` に置き換える。
+
+    途中で失敗しても元のファイルが壊れないように、一時ファイルに書いてから置き換える。
+    既存のファイルを上書きしないように、一時ファイルの名前は毎回変える。
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp_path.open("x", encoding=OUTPUT_ENCODING) as file:
+            file.write(text)
+        # 元のパーミッションを引き継ぐ。Windows では読み取り専用の属性しか扱えず、
+        # 引き継ぐと失敗時に一時ファイルを消せなくなるので行わない
+        if sys.platform != "win32" and target.exists():
+            tmp_path.chmod(stat.S_IMODE(target.stat().st_mode))
+        os.replace(tmp_path, target)
+    finally:
+        # 置き換えに成功していれば、一時ファイルは残っていない
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
