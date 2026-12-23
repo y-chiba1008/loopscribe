@@ -3,11 +3,7 @@
 Windowsで再生中の音声(システム音声)を、**ローカルで日本語に文字起こし**するCLIツールです。
 GPU不要・従量課金なし。音声は外部に送信されません(通信はモデルのダウンロード時のみ)。
 
-> **現在の状態: 設計済み・未実装。**
-> 要件と設計は [`docs/requirements-and-design.md`](docs/requirements-and-design.md) にまとまっています。
-> 実装を始める前に、まず「モデル検証」(下記)を行ってください。
-
-## 特徴(予定)
+## 特徴
 
 - WASAPIループバックで、再生中の音声をそのまま取得(Windowsのみ)
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) + Whisper `small` で日本語を文字起こし(CPU / int8)。
@@ -25,7 +21,7 @@ GPU不要・従量課金なし。音声は外部に送信されません(通信�
 | Python | 3.13以降 |
 | 想定PC | Core i5-8350U 相当(4コア8スレッド)、RAM 8GB、GPUなし |
 
-## インストール(実装後)
+## インストール
 
 ```powershell
 # Windows側で実行
@@ -34,7 +30,7 @@ loopscribe download-model   # 省略可。未取得なら start 時に自動で�
 loopscribe download-model --model kotoba   # kotoba-whisper を使う場合(約1.5GB)
 ```
 
-## 使い方(予定)
+## 使い方
 
 ```powershell
 loopscribe devices                       # ループバック対象の出力デバイス一覧
@@ -96,9 +92,9 @@ uv run ruff check . && uv run ruff format --check .
 - リポジトリは WSL側(`~/`配下)に置いてください。`/mnt/c` 配下はファイルI/Oが遅く、仮想環境も壊れやすいです。
 - WSL2のメモリ上限(既定は物理メモリの約半分)が足りない場合は、`%UserProfile%\.wslconfig` で調整します。
 
-## モデル検証(最初のタスク)
+## モデル検証
 
-採用するモデルを決める前に、サンプル音声で処理速度(RTF)・メモリ・精度(CER)を測ります。
+モデルを追加するときや、推論パラメータを見直すときは、サンプル音声で処理速度(RTF)・メモリ・精度(CER)を測ります。
 `scripts/bench_models.py` は、アプリ本体と同じ条件(30秒チャンク + 3秒の重なり)で処理します。
 
 ```bash
