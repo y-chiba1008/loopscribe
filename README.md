@@ -95,26 +95,22 @@ uv run ruff check . && uv run ruff format --check .
 ## モデル検証
 
 モデルを追加するときや、推論パラメータを見直すときは、サンプル音声で処理速度(RTF)・メモリ・精度(CER)を測ります。
-`scripts/bench_models.py` は、アプリ本体と同じ条件(30秒チャンク + 3秒の重なり)で処理します。
+引数を付けなければ、`scripts/bench_models.py` はアプリ本体と同じ条件(30秒チャンク + 3秒の重なりと、モデルごとの推論方法)で処理します。
+kotoba は、本体と同じコミットを取得し、Hugging Face のキャッシュの設定を修正してから測ります。
 
 ```bash
 # サンプルを作る(ReazonSpeech。出力は scripts/data/ で、Git には含めない)
 uv run scripts/prepare_bench_audio.py
 
-# kotoba を測る前に、モデルを取得して設定を修正する(修正しないと推論中に異常終了する)
-uv run loopscribe download-model --model kotoba
-
 # 段階1: モデルごとに、本番と同じ推論方法で測る
 uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt \
     --models small
 uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt \
-    --models kotoba-tech/kotoba-whisper-v2.0-faster \
-    --batch-sizes 1 --whisper-chunk-length 15 --batched-timestamps
+    --models kotoba-tech/kotoba-whisper-v2.0-faster
 
 # 段階2: 有力なモデルに絞り、段階1のコマンドに条件を足して振る(例: kotoba の beam_size とスレッド数)
 uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt \
     --models kotoba-tech/kotoba-whisper-v2.0-faster \
-    --batch-sizes 1 --whisper-chunk-length 15 --batched-timestamps \
     --beam-sizes 1 5 --threads 4 8 --json result.json
 ```
 

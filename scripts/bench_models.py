@@ -2,7 +2,8 @@
 # /// script
 # requires-python = ">=3.13"
 # dependencies = [
-#   "faster-whisper>=1.1.0",
+#   # 1.2.0 未満の download_model は revision(取得するコミットの指定)を受け取れない
+#   "faster-whisper>=1.2.0",
 #   # 1.2.1 は av.open(metadata_errors=...) を渡す。PyAV 19 で引数が削除され、
 #   # 修正は未リリース(master の PR #1495)なので 19 未満に固定する。
 #   "av>=11,<19",
@@ -12,8 +13,10 @@
 """モデル検証用スクリプト。
 
 faster-whisper(CPU / int8)で、モデルごとの処理速度(RTF)・ピークメモリ・精度(CER)を測る。
-アプリ本体と同じ条件(30秒チャンク + 3秒の重なり + 重複除去)で処理するので、
-結果はそのまま本番の見積もりに使える。
+引数を付けなければ、アプリ本体と同じ条件(30秒チャンク + 3秒の重なり + 重複除去と、モデルごとの
+推論方法)で処理するので、結果はそのまま本番の見積もりに使える。
+kotoba-whisper は、本体と同じコミットを取得し、Hugging Face のキャッシュの config.json の
+alignment_heads を修正してから読み込む。
 
 使い方 (WSL / Windows どちらでも動く。依存は PEP 723 のメタデータで自動解決される):
 
@@ -22,7 +25,10 @@ faster-whisper(CPU / int8)で、モデルごとの処理速度(RTF)・ピーク�
 
     # 正解テキストがあれば CER も出す。条件を振る例
     uv run scripts/bench_models.py sample.wav --reference sample.txt \\
-        --beam-sizes 1 5 --threads 4 8 --vad on off --runs 3 --json result.json
+        --beam-sizes 1 5 --threads 4 8 --runs 3 --json result.json
+
+    # VADの有無を比べる(kotoba-whisper の推論方法はVADが前提なので small だけ)
+    uv run scripts/bench_models.py sample.wav --models small --vad on off
 
     # 誤りの内訳を調べる例: 差分を表示し、全文を保存する。
     # transcribe(chunk_length=...) は未指定(none)と15秒を比べる
@@ -43,6 +49,7 @@ import json
 import os
 import platform
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -54,7 +61,76 @@ import psutil
 
 SAMPLE_RATE = 16_000
 LANGUAGE = "ja"
-DEFAULT_MODELS = ["kotoba-tech/kotoba-whisper-v2.0-faster", "small"]
+
+# このスクリプトは単体で動かすので、kotoba-whisper の値は
+# 本体(loopscribe/models/kotoba.py)の写しを持つ。一致は tests/test_bench_models.py で確認する
+KOTOBA_REPO_ID = "kotoba-tech/kotoba-whisper-v2.0-faster"
+KOTOBA_REVISION = "f44edd35eaeb2274e85ac7b31fb2c6f59ff1c4bc"
+KOTOBA_ALIGNMENT_HEADS = [[1, head] for head in range(20)]
+DEFAULT_MODELS = [KOTOBA_REPO_ID, "small"]
+
+
+@dataclass(frozen=True)
+class InferenceDefaults:
+    """引数を指定しないときの推論方法。本体のモデルごとの推論に合わせる。"""
+
+    batch_size: int | None = None
+    whisper_chunk_length: int | None = None
+    batched_timestamps: bool = False
+
+
+MODEL_DEFAULTS = {
+    KOTOBA_REPO_ID: InferenceDefaults(
+        batch_size=1, whisper_chunk_length=15, batched_timestamps=True
+    ),
+}
+
+
+# ---------------------------------------------------------------- モデルの準備
+
+
+def fix_alignment_heads(model_dir: Path) -> None:
+    """kotoba-whisper の config.json の alignment_heads を、本体と同じ値に書き換える。
+
+    配布のままでは、word_timestamps=True の推論で ctranslate2 が異常終了する。
+    HFキャッシュの config.json は blobs/ へのシンボリックリンクのことがあるので、
+    一時ファイルに書いて os.replace で置き換え、リンク先の実体には触らない。
+    """
+    config_path = model_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    if config.get("alignment_heads") == KOTOBA_ALIGNMENT_HEADS:
+        return
+    config["alignment_heads"] = KOTOBA_ALIGNMENT_HEADS
+    mode = config_path.stat().st_mode & 0o777
+    fd, tmp_name = tempfile.mkstemp(dir=model_dir, prefix=".config.", suffix=".json.tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False, indent=2)
+        # mkstemp は 0600 で作るので、元のファイルの権限に戻す
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, config_path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def prepare_model(model_name: str) -> str:
+    """WhisperModel に渡すモデル名またはパスを返す。
+
+    kotoba-whisper は、固定したコミットを取得し(取得済みならネットワークを使わない)、
+    設定を修正したローカルパスを返す。ほかのモデルは名前をそのまま返す。
+    """
+    if model_name != KOTOBA_REPO_ID:
+        return model_name
+    from faster_whisper.utils import download_model
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        path = download_model(model_name, local_files_only=True, revision=KOTOBA_REVISION)
+    except LocalEntryNotFoundError:
+        path = download_model(model_name, revision=KOTOBA_REVISION)
+    fix_alignment_heads(Path(path))
+    return path
 
 
 # ---------------------------------------------------------------- 計算ユーティリティ
@@ -400,8 +476,29 @@ def save_texts(
 # ---------------------------------------------------------------- CLI
 
 
+def resolve_inference(
+    args: argparse.Namespace, model_name: str
+) -> tuple[list[int | None], list[int | None], bool]:
+    """(batch_size の条件, chunk_length の条件, 時刻トークンの有無) をモデルごとに決める。
+
+    指定された引数はそのまま使い(none の指定を含む)、指定の無いものはモデルごとの既定にする。
+    """
+    defaults = MODEL_DEFAULTS.get(model_name, InferenceDefaults())
+    batch_sizes = [defaults.batch_size] if args.batch_sizes is None else args.batch_sizes
+    chunk_lengths = (
+        [defaults.whisper_chunk_length]
+        if args.whisper_chunk_length is None
+        else args.whisper_chunk_length
+    )
+    timestamps = (
+        defaults.batched_timestamps if args.batched_timestamps is None else args.batched_timestamps
+    )
+    return batch_sizes, chunk_lengths, timestamps
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    default_threads = psutil.cpu_count(logical=False) or 4
+    # 本体の constants.CPU_THREADS と同じ式(論理コア数の半分)
+    default_threads = max(1, (os.cpu_count() or 2) // 2)
     p = argparse.ArgumentParser(description="faster-whisper のCPU性能(RTF/メモリ/CER)を測る")
     p.add_argument("audio", help="サンプル音声(wav など)")
     p.add_argument("--models", nargs="+", default=DEFAULT_MODELS, help="モデル名またはHFのrepo id")
@@ -425,23 +522,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--whisper-chunk-length",
         nargs="+",
         type=parse_optional_int,
-        default=[None],
         metavar="N",
-        help="transcribe(chunk_length=N) に渡す秒数。none は未指定(既定)。複数指定で比較する",
+        help="transcribe(chunk_length=N) に渡す秒数。none はモデルの標準の長さ。"
+        "複数指定で比較する。指定しなければ kotoba-whisper は 15、ほかは none",
     )
     p.add_argument(
         "--batch-sizes",
         nargs="+",
         type=parse_optional_int,
-        default=[None],
         metavar="N",
-        help="BatchedInferencePipeline の batch_size。none は使わない(既定。WhisperModel で"
-        "固定長のウィンドウごとに推論する)。数値を指定すると、VADで区切ったクリップごとに推論する",
+        help="BatchedInferencePipeline の batch_size。none は使わない(WhisperModel で"
+        "固定長のウィンドウごとに推論する)。数値を指定すると、VADで区切ったクリップごとに推論する。"
+        "指定しなければ kotoba-whisper は 1、ほかは none",
     )
     p.add_argument(
         "--batched-timestamps",
-        action="store_true",
-        help="BatchedInferencePipeline で時刻トークンありにデコードする(既定は時刻トークンなし)",
+        action=argparse.BooleanOptionalAction,
+        help="BatchedInferencePipeline で時刻トークンありにデコードする。"
+        "指定しなければ kotoba-whisper はあり、ほかはなし",
     )
     p.add_argument("--json", help="結果をJSONで保存するパス")
     p.add_argument("--show-text", action="store_true", help="認識結果の先頭を表示する")
@@ -459,6 +557,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.show_diff and not args.reference:
         p.error("--show-diff には --reference が必要です")
+    # BatchedInferencePipeline はVADが前提。途中で失敗すると計測済みの結果も失うので、先に止める
+    if "off" in args.vad:
+        for model_name in args.models:
+            if any(batch is not None for batch in resolve_inference(args, model_name)[0]):
+                p.error(
+                    f"{model_name}: --vad off は BatchedInferencePipeline では使えません。"
+                    "--models から外すか、--batch-sizes none を指定してください"
+                )
     return args
 
 
@@ -521,13 +627,15 @@ def main(argv: list[str] | None = None) -> int:
     results: list[Result] = []
     diffs: list[list[str] | None] = []
     for model_name in args.models:
+        batch_sizes, chunk_lengths, timestamps = resolve_inference(args, model_name)
+        model_path = prepare_model(model_name)
         for threads in args.threads:
             print(
                 f"[load] {model_name} (cpu_threads={threads}, {args.compute_type}) ...", flush=True
             )
             t0 = time.perf_counter()
             model = WhisperModel(
-                model_name, device="cpu", compute_type=args.compute_type, cpu_threads=threads
+                model_path, device="cpu", compute_type=args.compute_type, cpu_threads=threads
             )
             load_sec = time.perf_counter() - t0
             print(f"[load] 完了 {load_sec:.1f}秒", flush=True)
@@ -536,9 +644,7 @@ def main(argv: list[str] | None = None) -> int:
             # 未指定の条件でもモデル既定の値を明示的に渡して元に戻す
             default_wcl = model.feature_extractor.chunk_length
             warmed = False
-            conditions = itertools.product(
-                args.beam_sizes, args.vad, args.whisper_chunk_length, args.batch_sizes
-            )
+            conditions = itertools.product(args.beam_sizes, args.vad, chunk_lengths, batch_sizes)
             for beam, vad_flag, wcl, batch in conditions:
                 vad = vad_flag == "on"
                 effective_wcl = default_wcl if wcl is None else wcl
@@ -560,6 +666,8 @@ def main(argv: list[str] | None = None) -> int:
                 label = f"beam={beam} vad={vad_flag} wcl={'none' if wcl is None else wcl}"
                 if batch is not None:
                     label += f" batch={batch}"
+                    if timestamps:
+                        label += " ts"
                 print(f"[run] {label} x{args.runs}", flush=True)
                 run_secs: list[float] = []
                 segments: list[str] = []
@@ -575,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
                             whisper_chunk_length=effective_wcl,
                             assign=args.assign,
                             batch_size=batch,
-                            batched_timestamps=args.batched_timestamps,
+                            batched_timestamps=timestamps,
                         )
                         run_secs.append(elapsed)
                         print(
@@ -605,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
                     whisper_chunk_length=wcl,
                     assign=args.assign,
                     batch_size=batch,
-                    batched_timestamps=args.batched_timestamps and batch is not None,
+                    batched_timestamps=timestamps and batch is not None,
                 )
                 diff_lines: list[str] | None = None
                 if ref_lines is not None:
