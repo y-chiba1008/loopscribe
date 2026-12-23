@@ -172,6 +172,7 @@ def print_device_list(
             f"  (loopback [{device.loopback_index}])",
             markup=False,
             emoji=False,
+            soft_wrap=True,
         )
     console.print("  (* = 既定の出力デバイス。--device には番号または名前の一部を指定)")
 

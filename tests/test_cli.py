@@ -840,3 +840,11 @@ def test_transcribe_missing_file_shows_brackets(tmp_path: Path) -> None:
     result = runner.invoke(app, ["transcribe", "[draft] [/x].wav"])
     assert result.exit_code == 1
     assert "[draft] [/x].wav" in result.stdout
+
+
+def test_transcribe_missing_long_path_is_not_wrapped(tmp_path: Path) -> None:
+    """非TTYでは、80桁を超えるパスを含む表示も1行のまま出す。"""
+    wav = tmp_path / ("long name " * 12 + ".wav")
+    result = runner.invoke(app, ["transcribe", str(wav)])
+    assert result.exit_code == 1
+    assert result.stdout == f"エラー: 入力ファイルがありません: {wav}\n"

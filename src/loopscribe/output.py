@@ -35,7 +35,7 @@ def warning_text(message: object) -> Text:
 def print_safely(console: Console, text: Text, *, plain: str) -> bool:
     """`text` をコンソールに出す。出せなければ `plain` を標準エラー出力に出して False を返す。"""
     try:
-        console.print(text)
+        console.print(text, soft_wrap=True)
     except OUTPUT_ERRORS:
         pass
     else:

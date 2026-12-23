@@ -188,4 +188,4 @@ class Recorder:
         if self._on_warning is not None:
             self._on_warning(message)
         else:
-            self._console.print(warning_text(message))
+            self._console.print(warning_text(message), soft_wrap=True)
