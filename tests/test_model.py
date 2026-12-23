@@ -9,7 +9,7 @@ import pytest
 from huggingface_hub.errors import LocalEntryNotFoundError
 
 from loopscribe.errors import ModelUnavailableError
-from loopscribe.model import download_model, ensure_model, is_model_available
+from loopscribe.model import cache_reset_hint, download_model, ensure_model, is_model_available
 
 
 def test_is_model_available_true() -> None:
@@ -110,3 +110,18 @@ def test_is_model_available_checks_pinned_revision_in_cache(tmp_path: Path) -> N
 
     assert is_model_available("org/model", revision=cached, cache_dir=tmp_path) is True
     assert is_model_available("org/model", revision="b" * 40, cache_dir=tmp_path) is False
+
+
+def test_ensure_model_converts_cache_permission_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _raise(*args: object, **kwargs: object) -> str:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("loopscribe.model._fw_download_model", _raise)
+    with pytest.raises(ModelUnavailableError, match="キャッシュを読めません"):
+        ensure_model("small")
+
+
+def test_cache_reset_hint_points_to_model_folder() -> None:
+    model_folder = Path("hub") / "models--x--y"
+    hint = cache_reset_hint(model_folder / "snapshots" / "abc")
+    assert hint.endswith(f": {model_folder}")

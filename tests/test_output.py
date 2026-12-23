@@ -18,6 +18,7 @@ from loopscribe.output import (
     ConsoleSink,
     MultiSink,
     TxtSink,
+    check_output_writable,
     error_text,
     format_header,
     format_line,
@@ -252,3 +253,15 @@ def test_print_safely_writes_to_original_stderr(monkeypatch: pytest.MonkeyPatch)
 
     assert not print_safely(console, Text("x"), plain="警告: x")
     assert original.getvalue() == "警告: x\n"
+
+
+def test_check_output_writable_leaves_nothing(tmp_path: Path) -> None:
+    check_output_writable(tmp_path / "a" / "b" / "out.txt")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_check_output_writable_keeps_existing_file(tmp_path: Path) -> None:
+    path = tmp_path / "out.txt"
+    path.write_text("既存", encoding="utf-8")
+    check_output_writable(path)
+    assert path.read_text(encoding="utf-8") == "既存"

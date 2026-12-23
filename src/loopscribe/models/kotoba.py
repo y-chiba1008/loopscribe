@@ -17,6 +17,7 @@ from faster_whisper import BatchedInferencePipeline, WhisperModel
 
 from loopscribe.constants import CPU_THREADS, LANGUAGE
 from loopscribe.errors import ModelUnavailableError
+from loopscribe.model import cache_reset_hint
 from loopscribe.models.base import ModelSpec
 from loopscribe.transcriber import Segment, as_mono_float32, to_segments
 
@@ -54,6 +55,8 @@ def fix_alignment_heads(
     config_path = model_dir / "config.json"
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict):
+            raise ValueError("JSON のオブジェクトではありません")
         if config.get("alignment_heads") == alignment_heads:
             return False
         config["alignment_heads"] = alignment_heads
@@ -70,7 +73,8 @@ def fix_alignment_heads(
             raise
     except (OSError, ValueError) as exc:
         raise ModelUnavailableError(
-            f"モデルの設定({config_path})を修正できませんでした: {exc}"
+            f"モデルの設定({config_path})を修正できませんでした: {exc}\n"
+            f"{cache_reset_hint(model_dir)}"
         ) from exc
     return True
 

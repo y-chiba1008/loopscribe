@@ -219,3 +219,9 @@ def test_fix_alignment_heads_broken_config(tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(ModelUnavailableError, match="修正できませんでした"):
         fix_alignment_heads(tmp_path)
+
+
+def test_fix_alignment_heads_rejects_non_object_config(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ModelUnavailableError, match="削除してから"):
+        fix_alignment_heads(tmp_path)
