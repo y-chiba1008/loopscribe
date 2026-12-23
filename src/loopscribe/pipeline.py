@@ -285,7 +285,8 @@ class TranscriptionPipeline:
 
     def _transcribe_loop(self) -> None:
         index = 0
-        pending: tuple[ChunkSpan, list[Segment]] | None = None
+        # 直前のチャンクの、担当範囲の上限以降の本文。最終チャンクと分かったときだけ出力する
+        held: list[AbsoluteSegment] = []
 
         while True:
             if self._interrupted():
@@ -302,12 +303,8 @@ class TranscriptionPipeline:
                     chunk_seconds=self._chunk_seconds,
                     overlap_seconds=self._overlap_seconds,
                 )
-                if pending is not None:
-                    self._finalize_chunk(pending[0], pending[1], is_last=False)
-                segments = self._transcribe_span(span)
-                pending = (span, segments)
+                held = self._process_chunk(span)
                 index += 1
-                self._maybe_warn_lag()
                 continue
             if self._buffer.closed:
                 break
@@ -320,16 +317,12 @@ class TranscriptionPipeline:
                 chunk_seconds=self._chunk_seconds,
                 overlap_seconds=self._overlap_seconds,
             )
-            if pending is not None:
-                self._finalize_chunk(pending[0], pending[1], is_last=False)
-            segments = self._transcribe_span(span)
-            pending = (span, segments)
+            held = self._process_chunk(span)
             index += 1
 
         if self._interrupted():
             # 処理済みのチャンクまでを出力して終える(担当範囲の上限は外す)
-            if pending is not None:
-                self._finalize_chunk(pending[0], pending[1], is_last=True)
+            self._write_segments(held)
             return
 
         tail = tail_span_after_stop(
@@ -339,12 +332,10 @@ class TranscriptionPipeline:
             overlap_seconds=self._overlap_seconds,
             min_tail_seconds=self._min_tail_seconds,
         )
-        if pending is not None:
-            self._finalize_chunk(pending[0], pending[1], is_last=tail is None)
-            pending = None
-        if tail is not None:
-            segments = self._transcribe_span(tail)
-            self._finalize_chunk(tail, segments, is_last=True)
+        if tail is None:
+            self._write_segments(held)
+        else:
+            self._process_chunk(tail, is_last=True)
 
         with self._lock:
             self._progress.processed_seconds = min(
@@ -381,23 +372,22 @@ class TranscriptionPipeline:
             )
             return []
 
-    def _finalize_chunk(
-        self,
-        span: ChunkSpan,
-        segments: list[Segment],
-        *,
-        is_last: bool,
-    ) -> None:
+    def _process_chunk(self, span: ChunkSpan, *, is_last: bool = False) -> list[AbsoluteSegment]:
+        """チャンクを推論し、確定した本文を出力する。
+
+        担当範囲の上限より前の本文は、次のチャンクの有無によらず確定するので、すぐに出力する。
+        上限以降の本文は、次のチャンクがなければ出力するものとして返す。
+        推論が終わった時点で最終チャンクと分かれば、上限を外してまとめて出力する(空を返す)。
+        """
+        segments = self._transcribe_span(span)
+        is_last = is_last or self._is_last_chunk(span.index)
         bounds = ownership_bounds(
             span.index,
             is_last=is_last,
             chunk_seconds=self._chunk_seconds,
             overlap_seconds=self._overlap_seconds,
         )
-        for seg in segments:
-            owned = owned_part(seg, chunk_start=span.start, bounds=bounds)
-            if owned is not None:
-                self._write_segment(owned)
+        self._write_segments(self._owned_segments(segments, span.start, bounds))
         with self._lock:
             self._progress.processed_seconds = min(
                 span.end,
@@ -405,6 +395,39 @@ class TranscriptionPipeline:
             )
         self._trim_after_chunk(span.index)
         self._maybe_warn_lag()
+        if is_last:
+            return []
+        rest = OwnershipBounds(lo=bounds.hi, hi=float("inf"))
+        return self._owned_segments(segments, span.start, rest)
+
+    def _is_last_chunk(self, index: int) -> bool:
+        """録音が終わっていて、チャンク index より後に処理するチャンクがないか。"""
+        if not self._buffer.closed:
+            return False
+        total = self._buffer.total_samples
+        if total >= self._ready_samples(index + 1):
+            return False
+        tail = tail_span_after_stop(
+            total / self._sample_rate,
+            index + 1,
+            chunk_seconds=self._chunk_seconds,
+            overlap_seconds=self._overlap_seconds,
+            min_tail_seconds=self._min_tail_seconds,
+        )
+        return tail is None
+
+    def _owned_segments(
+        self,
+        segments: list[Segment],
+        chunk_start: float,
+        bounds: OwnershipBounds,
+    ) -> list[AbsoluteSegment]:
+        parts = (owned_part(seg, chunk_start=chunk_start, bounds=bounds) for seg in segments)
+        return [part for part in parts if part is not None]
+
+    def _write_segments(self, segments: list[AbsoluteSegment]) -> None:
+        for segment in segments:
+            self._write_segment(segment)
 
     def _trim_after_chunk(self, index: int) -> None:
         next_start = (index + 1) * step_seconds(self._chunk_seconds, self._overlap_seconds)

@@ -407,14 +407,109 @@ def test_pipeline_stop_while_source_silent_flushes_and_exits() -> None:
     while not fake.calls and time.monotonic() < deadline:
         time.sleep(0.01)
     assert fake.calls, "最初のチャンクが処理されていない"
-    # チャンク0の結果は次のチャンク待ちで保留されている
-    assert lines == []
+    # 担当範囲の上限より前の本文は、次のチャンクを待たずに出力する
+    while not lines and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert lines == ["未出力"]
 
     stop.set()
     runner.join(timeout=5.0)
     assert not runner.is_alive(), "stop 後にパイプラインが終了しない"
     assert result == [0]
     assert lines == ["未出力"]
+
+
+def _crossing_segment() -> Segment:
+    """chunk=4、overlap=1 のチャンク0で、担当範囲の上限(3.5秒)をまたぐセグメント。"""
+    return Segment(
+        start=2.8,
+        end=4.0,
+        text="あいうえ",
+        words=_words(0.0, (2.8, "あ"), (3.2, "い"), (3.6, "う"), (3.8, "え")),
+    )
+
+
+class _ListSink:
+    def __init__(self) -> None:
+        self.segments: list[AbsoluteSegment] = []
+
+    @property
+    def texts(self) -> list[str]:
+        return [s.text for s in self.segments]
+
+    def write(self, segment: AbsoluteSegment) -> None:
+        self.segments.append(segment)
+
+    def close(self) -> None:
+        return
+
+
+def test_pipeline_holds_only_words_after_upper_bound_until_stop() -> None:
+    """上限より前の語はすぐに出力し、以降の語は最終チャンクと分かったときに別の行で出力する。"""
+    stop = threading.Event()
+
+    class SilentAfterAudioSource(_CountingSource):
+        def __iter__(self):
+            yield from super().__iter__()
+            stop.wait()
+
+    sink = _ListSink()
+    pipeline = TranscriptionPipeline(
+        SilentAfterAudioSource(40),
+        FakeTranscriber([[_crossing_segment()]]),
+        sink,
+        stop_event=stop,
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        wait_timeout=0.05,
+        ui_refresh_seconds=0.05,
+    )
+    runner, result = _start_pipeline(pipeline)
+    try:
+        deadline = time.monotonic() + 5.0
+        while pipeline.progress.processed_seconds < 4.0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        # 録音を止める前に、出力も進捗もチャンク0の分まで進む
+        assert pipeline.progress.processed_seconds == pytest.approx(4.0)
+        assert sink.texts == ["あい"]
+    finally:
+        stop.set()
+        runner.join(timeout=5.0)
+    assert not runner.is_alive()
+    assert result == [0]
+    assert sink.texts == ["あい", "うえ"]
+    assert [s.start for s in sink.segments] == pytest.approx([2.8, 3.6])
+
+
+def test_pipeline_known_last_chunk_is_not_split() -> None:
+    """推論が終わる前に録音が終わっていれば、最終チャンクの行は上限で分けない。"""
+    sink = _ListSink()
+    fake = _GatedTranscriber([[_crossing_segment()]])
+    pipeline = TranscriptionPipeline(
+        _CountingSource(40),
+        fake,
+        sink,
+        stop_event=threading.Event(),
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        wait_timeout=0.05,
+        ui_refresh_seconds=0.05,
+    )
+    runner, result = _start_pipeline(pipeline)
+    try:
+        assert fake.called.wait(timeout=5.0)
+        deadline = time.monotonic() + 5.0
+        while pipeline._capture.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not pipeline._capture.is_alive()
+    finally:
+        fake.release.set()
+        runner.join(timeout=5.0)
+    assert not runner.is_alive()
+    assert result == [0]
+    assert sink.texts == ["あいうえ"]
 
 
 class _CountingSource:
@@ -856,8 +951,8 @@ def test_pipeline_user_interrupt_after_write_failure_skips_backlog() -> None:
         on_warning=lambda _message: None,
     )
     assert pipeline.run() == 1
-    # チャンク0の書き込み(中断)の直後のチャンク1だけを推論し、以降は推論しない
-    assert len(fake.calls) == 2
+    # チャンク0の推論の直後の書き込み(中断)で、以降のチャンクは推論しない
+    assert len(fake.calls) == 1
 
 
 def test_pipeline_continues_when_error_message_has_brackets(tmp_path: Path) -> None:
