@@ -34,7 +34,7 @@ from loopscribe.constants import (
     SIGNAL_POLL_SECONDS,
     UI_REFRESH_SECONDS,
 )
-from loopscribe.output import AbsoluteSegment, Sink
+from loopscribe.output import OUTPUT_ERRORS, AbsoluteSegment, Sink, print_safely
 from loopscribe.progress import ProgressReporter
 from loopscribe.transcriber import Segment, Transcriber
 
@@ -85,7 +85,10 @@ class TranscriptionPipeline:
     - `read_ahead_seconds`: 推論に渡していない音声がこの秒数を超えたら、capture を待たせる。
       `chunk_seconds` 以上にする(次のチャンクの分を読めないと止まるため)。
     - `process_backlog_on_stop=False`: 停止の指示で、処理中のチャンクを終えたら
-      残りを処理せずに終える。取得の失敗による停止では、ライブ入力と同じく残りを処理する。
+      残りを処理せずに終える。取得や出力の失敗による停止では、ライブ入力と同じく残りを処理する。
+      ただし出力の失敗の後でも、`interrupt_event`(ユーザーの中断)がセットされたら残りは処理しない。
+
+    出力(Sink)の書き込みに失敗したら、警告を出して録音を停止し、残りを処理して終了コード1にする。
     """
 
     def __init__(
@@ -96,6 +99,7 @@ class TranscriptionPipeline:
         *,
         stop_event: threading.Event,
         console: Console,
+        interrupt_event: threading.Event | None = None,
         sample_rate: int = SAMPLE_RATE,
         chunk_seconds: float = CHUNK_SECONDS,
         overlap_seconds: float = OVERLAP_SECONDS,
@@ -115,6 +119,7 @@ class TranscriptionPipeline:
         self._transcriber = transcriber
         self._sink = sink
         self._stop_event = stop_event
+        self._interrupt_event = interrupt_event
         self._console = console
         self._sample_rate = sample_rate
         self._chunk_seconds = chunk_seconds
@@ -138,8 +143,10 @@ class TranscriptionPipeline:
         self._consumed_samples = 0
         self._lag_warn_level = 0
         self._buffer_warned = False
+        # 出力の失敗、または transcribe スレッドの異常終了
+        self._failed = False
         self._transcribe_thread = threading.Thread(
-            target=self._transcribe_loop, name="transcribe", daemon=True
+            target=self._run_transcribe, name="transcribe", daemon=True
         )
         self._capture = AudioCapture(
             source,
@@ -155,7 +162,7 @@ class TranscriptionPipeline:
         return self._progress
 
     def run(self) -> int:
-        """パイプラインを実行し、終了コードを返す(0=正常、1=取得失敗後の処理完了)。
+        """パイプラインを実行し、終了コードを返す(0=正常、1=取得・出力などの失敗)。
 
         メインスレッドは短いタイムアウトで join を繰り返し、プログレスを更新する。
         (Windows でシグナル処理が遅れないようにするため。)
@@ -174,11 +181,14 @@ class TranscriptionPipeline:
                     transcribe.join(timeout=self._ui_refresh_seconds)
             self._refresh_reporter()
         finally:
-            with contextlib.suppress(Exception):
+            try:
                 self._sink.close()
+            except OUTPUT_ERRORS as exc:
+                self._failed = True
+                self._warn(f"出力を閉じるのに失敗しました: {exc}")
             with self._lock:
                 self._progress.done = True
-                self._progress.exit_code = 1 if capture.failed else 0
+                self._progress.exit_code = 1 if capture.failed or self._failed else 0
         return self._progress.exit_code
 
     def _refresh_reporter(self) -> None:
@@ -192,8 +202,14 @@ class TranscriptionPipeline:
     def _warn(self, message: str) -> None:
         if self._on_warning is not None:
             self._on_warning(message)
-        else:
-            self._console.print(f"[yellow]警告:[/yellow] {message}")
+            return
+        printed = print_safely(
+            self._console, f"[yellow]警告:[/yellow] {message}", plain=f"警告: {message}"
+        )
+        if not printed:
+            # コンソールが使えないことも、出力の失敗として扱う
+            self._failed = True
+            self._stop_event.set()
 
     def _append_converted(self, samples: NDArray[np.int16]) -> None:
         self._buffer.append(samples)
@@ -221,11 +237,13 @@ class TranscriptionPipeline:
 
     def _interrupted(self) -> bool:
         """停止の指示で、残りを処理せずに終えるか。"""
-        return (
-            not self._process_backlog_on_stop
-            and self._stop_event.is_set()
-            and not self._capture.failed
-        )
+        if self._process_backlog_on_stop or not self._stop_event.is_set():
+            return False
+        if self._capture.failed:
+            return False
+        # 出力の失敗による停止では残りを処理する。その後のユーザーの中断には従う
+        user_interrupted = self._interrupt_event is not None and self._interrupt_event.is_set()
+        return not self._failed or user_interrupted
 
     def _on_capture_finished(self) -> None:
         self._buffer.close()
@@ -247,6 +265,26 @@ class TranscriptionPipeline:
                 f"音声バッファが {mb:.0f}MB を超えました"
                 f"(閾値 {self._buffer_warn_mb:.0f}MB)。破棄はしません。"
             )
+
+    def _run_transcribe(self) -> None:
+        """transcribe スレッドの本体。異常終了したら、録音を停止する。"""
+        try:
+            self._transcribe_loop()
+        except OUTPUT_ERRORS as exc:
+            self._failed = True
+            self._stop_event.set()
+            self._warn(f"文字起こしに失敗したため録音を停止します: {exc}")
+
+    def _write_segment(self, segment: AbsoluteSegment) -> None:
+        """Sink に書く。失敗したら録音を停止する(残りの処理と書き込みは続ける)。"""
+        try:
+            self._sink.write(segment)
+        except OUTPUT_ERRORS as exc:
+            if self._failed:
+                return
+            self._failed = True
+            self._stop_event.set()
+            self._warn(f"出力の書き込みに失敗したため録音を停止します: {exc}")
 
     def _transcribe_loop(self) -> None:
         index = 0
@@ -371,7 +409,7 @@ class TranscriptionPipeline:
         for seg in segments:
             owned = owned_part(seg, chunk_start=span.start, bounds=bounds)
             if owned is not None:
-                self._sink.write(owned)
+                self._write_segment(owned)
         with self._lock:
             self._progress.processed_seconds = min(
                 span.end,

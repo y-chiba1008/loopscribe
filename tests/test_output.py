@@ -154,3 +154,31 @@ def test_multi_sink_forwards(tmp_path: Path) -> None:
     multi.close()
     assert "[00:00:05] テスト" in stream.getvalue()
     assert "[00:00:05] テスト" in path.read_text(encoding="utf-8")
+
+
+class _FailingSink:
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    def write(self, segment: AbsoluteSegment) -> None:
+        raise self._error
+
+    def close(self) -> None:
+        raise self._error
+
+
+@pytest.mark.parametrize("error", [OSError("broken"), SystemExit(1)])
+def test_multi_sink_writes_remaining_sinks_on_error(tmp_path: Path, error: BaseException) -> None:
+    """先の Sink が失敗しても、後の Sink には書いて閉じてから、例外を送出する。"""
+    path = tmp_path / "out.txt"
+    txt = TxtSink(path, started_at=datetime(2026, 1, 1), model_name="tiny")
+    multi = MultiSink([_FailingSink(error), txt])
+
+    with pytest.raises(type(error)):
+        multi.write(AbsoluteSegment(start=5.0, end=6.0, text="テスト"))
+    with pytest.raises(type(error)):
+        multi.close()
+
+    assert "[00:00:05] テスト" in path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        txt.write(AbsoluteSegment(start=7.0, end=8.0, text="閉じた後"))
