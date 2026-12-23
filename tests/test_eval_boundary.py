@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from eval_boundary import production_spans  # noqa: E402
+from eval_boundary import parse_args, production_spans  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -24,3 +24,9 @@ def test_production_spans_tail_follows_pipeline(duration: float, ends: list[floa
         duration, chunk_seconds=30.0, overlap_seconds=3.0, min_tail_seconds=1.0
     )
     assert [s.end for s in spans] == ends
+
+
+def test_duplicate_hyp_labels_are_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["segments.json", "--hyp", "a=1.txt", "--hyp", "a=2.txt"])
+    assert "重複" in capsys.readouterr().err

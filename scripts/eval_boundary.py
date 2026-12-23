@@ -2,8 +2,12 @@
 """開発用: チャンクの境目での発話の取りこぼしを、正解の発話単位で集計する(Issue #12)。
 
 prepare_bench_audio.py が書く <name>.json(発話ごとの開始・終了秒)と <name>.txt(正解)を使い、
-認識結果ごとに、発話ごとの削除率を求める。各発話について、本番と同じ規則で担当チャンクを決め、
+認識結果ごとに、発話ごとの削除率を求める。各発話について担当チャンクを決め、
 担当チャンクの末尾で発話が切れているか(取りこぼしの起きやすい位置か)で分けて集計する。
+
+チャンクの区間と担当範囲は本番と同じ。ただし、担当チャンクは発話の開始時刻で決める目安で、
+本番の割当て(認識した語ごとの開始時刻で決める。設計資料§6.6、決定ログ#19)とは異なる。
+担当範囲の境目をまたぐ発話は、本番では前後のチャンクの結果に分かれる。
 
 認識結果は次のどちらでもよい。
 - loopscribe の txt(先頭のヘッダ行と、行頭の [HH:MM:SS] は除いて読む)
@@ -12,7 +16,7 @@ prepare_bench_audio.py が書く <name>.json(発話ごとの開始・終了秒)�
 使い方:
     uv run scripts/eval_boundary.py scripts/data/long600.json \\
         --hyp prod=scripts/data/issue12/prod/loopscribe_....txt \\
-        --hyp single=scripts/data/issue12/single/small_thr4_beam1_vadon_wclnone.hyp.txt
+        --hyp single=scripts/data/issue12/single/long600_small_..._word.hyp.txt
 """
 
 from __future__ import annotations
@@ -193,7 +197,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="削除率がこの値以上の発話を「落ちた」とみなす。既定は 0.5",
     )
     p.add_argument("--json", type=Path, help="発話ごとの結果をJSONで保存するパス")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    labels = [label for label, _ in args.hyp]
+    duplicated = sorted({label for label in labels if labels.count(label) > 1})
+    if duplicated:
+        p.error(f"--hyp のラベルが重複しています: {', '.join(duplicated)}")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
