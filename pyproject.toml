@@ -18,6 +18,9 @@ classifiers = [
 dependencies = [
     # 1.2.0 未満の download_model は revision(取得するコミットの指定)を受け取れない
     "faster-whisper>=1.2.0",
+    # model.py が直接 import する。0.25.0 未満の huggingface_hub.errors には
+    # LocalEntryNotFoundError が無い。
+    "huggingface_hub>=0.25.0",
     # 1.2.1 は av.open(metadata_errors=...) を渡す。PyAV 19 で引数が削除され、
     # 修正は未リリース(master の PR #1495)なので 19 未満に固定する。
     "av>=11,<19",
