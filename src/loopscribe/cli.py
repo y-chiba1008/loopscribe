@@ -401,6 +401,13 @@ def run_file_transcription(
                 f" / 音声 {format_duration(total_seconds)}): {txt_sink.path}"
             )
             return 130
+        if pipeline.failed:
+            console.print(
+                "出力などに失敗したため、結果が欠けている可能性があります"
+                f"(処理済み {format_duration(progress.processed_seconds)}"
+                f" / 音声 {format_duration(total_seconds)}): {txt_sink.path}"
+            )
+            return code
         console.print(f"文字起こしを終了しました: {txt_sink.path}")
         return code
 

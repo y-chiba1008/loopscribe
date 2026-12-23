@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,9 @@ from loopscribe.constants import OUTPUT_ENCODING, OUTPUT_NAME_STRIP_SUFFIXES
 from loopscribe.errors import InvalidOutputNameError
 
 _PATH_SEPARATORS = ("/", "\\")
+
+# 出力の失敗として扱う例外。rich の Console は、出力先のパイプが閉じると SystemExit を出す
+OUTPUT_ERRORS = (Exception, SystemExit)
 
 
 def normalize_output_name(
@@ -148,15 +152,26 @@ class TxtSink:
 
 
 class MultiSink:
-    """複数の Sink へ同じセグメントを渡す。"""
+    """複数の Sink へ同じセグメントを渡す。
+
+    どれかが失敗しても残りの Sink には渡し、最初の例外を最後に送出する。
+    """
 
     def __init__(self, sinks: list[Sink]) -> None:
         self._sinks = list(sinks)
 
     def write(self, segment: AbsoluteSegment) -> None:
-        for sink in self._sinks:
-            sink.write(segment)
+        self._call_all([lambda sink=sink: sink.write(segment) for sink in self._sinks])
 
     def close(self) -> None:
-        for sink in self._sinks:
-            sink.close()
+        self._call_all([sink.close for sink in self._sinks])
+
+    def _call_all(self, calls: list[Callable[[], None]]) -> None:
+        error: BaseException | None = None
+        for call in calls:
+            try:
+                call()
+            except OUTPUT_ERRORS as exc:
+                error = error or exc
+        if error is not None:
+            raise error

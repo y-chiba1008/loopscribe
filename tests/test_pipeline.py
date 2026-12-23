@@ -610,3 +610,114 @@ def test_pipeline_writes_txt(tmp_path: Path) -> None:
     text = out.read_text(encoding="utf-8")
     assert "# loopscribe 開始:" in text
     assert "[00:00:00] こんにちは" in text
+
+
+class _FailingWriteSink:
+    """書き込みのたびに失敗する Sink。"""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+        self.writes = 0
+
+    def write(self, segment: AbsoluteSegment) -> None:
+        self.writes += 1
+        raise self._error
+
+    def close(self) -> None:
+        return
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), SystemExit(1)])
+@pytest.mark.parametrize("process_backlog_on_stop", [True, False])
+def test_pipeline_write_failure_stops_and_processes_backlog(
+    error: BaseException, process_backlog_on_stop: bool
+) -> None:
+    """書き込みに失敗したら、警告を1回出して停止し、残りを他の出力先に書いて終了コード1。"""
+    stop = threading.Event()
+    failing = _FailingWriteSink(error)
+    lines: list[str] = []
+
+    class CollectSink:
+        def write(self, segment: AbsoluteSegment) -> None:
+            lines.append(segment.text)
+
+        def close(self) -> None:
+            return
+
+    fake = FakeTranscriber(
+        [[Segment(start=0.5, end=0.7, text="一")], [Segment(start=1.0, end=1.2, text="二")]]
+    )
+    warnings: list[str] = []
+    pipeline = TranscriptionPipeline(
+        _CountingSource(3000),
+        fake,
+        MultiSink([failing, CollectSink()]),
+        stop_event=stop,
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        lag_warn_seconds=0.0,
+        wait_timeout=0.05,
+        ui_refresh_seconds=0.05,
+        read_ahead_seconds=8.0,
+        process_backlog_on_stop=process_backlog_on_stop,
+        on_warning=warnings.append,
+    )
+    assert pipeline.run() == 1
+    assert pipeline.failed
+    assert stop.is_set()
+    assert failing.writes == 2
+    assert lines == ["一", "二"]
+    assert len(warnings) == 1
+    assert "出力の書き込みに失敗" in warnings[0]
+    assert pipeline.progress.processed_seconds < 300.0
+
+
+def test_pipeline_close_failure_returns_1() -> None:
+    class FailingCloseSink:
+        def write(self, segment: AbsoluteSegment) -> None:
+            return
+
+        def close(self) -> None:
+            raise OSError("close error")
+
+    warnings: list[str] = []
+    pipeline = TranscriptionPipeline(
+        _CountingSource(10),
+        FakeTranscriber(),
+        FailingCloseSink(),
+        stop_event=threading.Event(),
+        console=_silent_console(),
+        wait_timeout=0.05,
+        on_warning=warnings.append,
+    )
+    assert pipeline.run() == 1
+    assert pipeline.progress.exit_code == 1
+    assert len(warnings) == 1
+    assert "close error" in warnings[0]
+
+
+def test_pipeline_transcribe_thread_crash_stops_and_returns_1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """transcribe スレッドが想定外の例外で止まったら、録音を停止して終了コード1。"""
+
+    def _raise(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr("loopscribe.pipeline.tail_span_after_stop", _raise)
+    stop = threading.Event()
+    warnings: list[str] = []
+    pipeline = TranscriptionPipeline(
+        _CountingSource(10),
+        FakeTranscriber(),
+        MultiSink([]),
+        stop_event=stop,
+        console=_silent_console(),
+        wait_timeout=0.05,
+        on_warning=warnings.append,
+    )
+    assert pipeline.run() == 1
+    assert stop.is_set()
+    assert len(warnings) == 1
+    assert "unexpected" in warnings[0]

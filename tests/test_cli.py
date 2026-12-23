@@ -570,6 +570,36 @@ def test_run_file_transcription_stopped_returns_130(
     assert (tmp_path / "meeting.txt").read_text(encoding="utf-8").startswith("# loopscribe 入力:")
 
 
+def test_run_file_transcription_write_failure_returns_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """txt に書けなければ、終了コード1にして「終了しました」と出さない。"""
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=2.0)
+    fake = FakeTranscriber([[Segment(start=0.5, end=1.0, text="こんにちは")]])
+    _patch_transcribe(monkeypatch, _FakeSpec(transcriber=fake))
+
+    def _fail(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("loopscribe.output.TxtSink.write", _fail)
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=False, width=200, highlight=False)
+
+    code = run_file_transcription(
+        WavFileSource(wav),
+        console=console,
+        input_path=wav,
+        output_path=tmp_path / "meeting.txt",
+    )
+    assert code == 1
+    output = stream.getvalue()
+    assert "こんにちは" in output
+    assert "disk full" in output
+    assert "結果が欠けている可能性があります" in output
+    assert "文字起こしを終了しました" not in output
+
+
 def test_config_shows_defaults_when_file_missing(config_file: Path) -> None:
     result = runner.invoke(app, ["config"])
     assert result.exit_code == 0
