@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import itertools
 import json
 import math
@@ -471,6 +472,26 @@ class Result:
         )
 
 
+def input_key(path: Path) -> str:
+    """ファイル名に使う、入力の識別子。同じ名前で中身の違うファイルを区別する。"""
+    with path.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    return f"{path.stem}_{digest[:8]}"
+
+
+def ensure_writable(path: Path) -> None:
+    """path に書き込めることを確かめる(親ディレクトリは作る)。既存のファイルは変えない。
+
+    書き込めなければ OSError を送出する。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existed = os.path.lexists(path)
+    with path.open("a"):
+        pass
+    if not existed:
+        path.unlink()
+
+
 def save_texts(
     directory: Path,
     result: Result,
@@ -572,6 +593,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.show_diff and not args.reference:
         p.error("--show-diff には --reference が必要です")
+    if not 0 <= args.overlap_seconds < args.chunk_seconds:
+        p.error("--overlap-seconds は 0 以上、--chunk-seconds 未満にしてください")
     # 保存先の誤りは、全計測の後で失敗すると結果を失うので、先に止める
     if args.json:
         json_path = Path(args.json)
@@ -630,6 +653,13 @@ def print_environment() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    # 保存先に書き込めないと全計測の後で結果を失うので、先に確かめる
+    if args.json:
+        try:
+            ensure_writable(Path(args.json))
+        except OSError as e:
+            print(f"--json の保存先に書き込めません: {e}", file=sys.stderr)
+            return 1
     # 重い import は引数チェックの後に行う(--help を速くするため)
     from faster_whisper import WhisperModel
     from faster_whisper.audio import decode_audio
@@ -648,14 +678,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.reference
         else None
     )
-    # 親ディレクトリを作れない場合(権限が無いなど)は、計測の前に失敗させる
-    if args.json:
-        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+    audio_key = input_key(Path(args.audio))
     save_dir = Path(args.save_text) if args.save_text else None
     if save_dir is not None:
         save_dir.mkdir(parents=True, exist_ok=True)
         if ref_lines is not None:
-            (save_dir / f"{Path(args.audio).stem}.reference.norm.txt").write_text(
+            (save_dir / f"{input_key(Path(args.reference))}.reference.norm.txt").write_text(
                 "\n".join(ref_lines) + "\n", encoding="utf-8"
             )
     print(
@@ -753,7 +781,7 @@ def main(argv: list[str] | None = None) -> int:
                     assign=args.assign,
                     batch_size=batch,
                     batched_timestamps=timestamps and batch is not None,
-                    audio_name=Path(args.audio).stem,
+                    audio_name=audio_key,
                     seconds=args.seconds,
                     compute_type=args.compute_type,
                     chunk_seconds=args.chunk_seconds,

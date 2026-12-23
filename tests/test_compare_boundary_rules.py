@@ -14,6 +14,7 @@ from compare_boundary_rules import (  # noqa: E402
     RawSegment,
     Word,
     assign,
+    conditions_key,
     input_key,
     parse_args,
 )
@@ -53,3 +54,16 @@ def test_input_key_differs_by_name_and_content(tmp_path: Path) -> None:
 
     a.write_bytes(b"2")
     assert input_key(a) != first
+
+
+@pytest.mark.parametrize("overlaps", [["-1"], ["3", "30"], ["nan"]])
+def test_invalid_overlaps_are_rejected(overlaps: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["a.wav", "--out-dir", "out", "--overlaps", *overlaps])
+
+
+def test_conditions_key_follows_inference_conditions(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = conditions_key()
+    monkeypatch.setattr("compare_boundary_rules.BEAM_SIZE", 5)
+
+    assert conditions_key() != before

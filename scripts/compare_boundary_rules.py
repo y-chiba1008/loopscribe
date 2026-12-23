@@ -18,7 +18,7 @@
 --no-word-timestamps を指定したときは、word の規則は使えない。
 
 推論結果のキャッシュと認識結果のファイル名には、入力の wav の名前と内容のハッシュ、
-チャンクの条件を含める。
+推論条件のハッシュ、チャンクの条件を含める。
 
 使い方:
     uv run scripts/compare_boundary_rules.py scripts/data/long600.wav \\
@@ -43,7 +43,12 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bench_models import align, normalize_for_cer, normalize_reference  # noqa: E402
+from bench_models import (  # noqa: E402
+    align,
+    input_key,
+    normalize_for_cer,
+    normalize_reference,
+)
 from eval_boundary import production_spans, score_lines  # noqa: E402
 from loopscribe.chunker import ChunkSpan, ownership_bounds  # noqa: E402
 from loopscribe.constants import (  # noqa: E402
@@ -246,11 +251,21 @@ def assign(
     return [seg for kept in kept_per_chunk for seg in kept]
 
 
-def input_key(wav: Path) -> str:
-    """ファイル名に使う、入力の識別子。同じ名前で中身の違う wav を区別する。"""
-    with wav.open("rb") as f:
-        digest = hashlib.file_digest(f, "sha256").hexdigest()
-    return f"{wav.stem}_{digest[:8]}"
+def conditions_key() -> str:
+    """ファイル名に使う、推論条件の識別子。条件を変えた後に古いキャッシュを使わないようにする。
+
+    CPU_THREADS は認識結果ではなく RTF に影響する。
+    """
+    conditions = (
+        REPO_ID,
+        COMPUTE_TYPE,
+        BEAM_SIZE,
+        VAD_FILTER,
+        CONDITION_ON_PREVIOUS_TEXT,
+        LANGUAGE,
+        CPU_THREADS,
+    )
+    return hashlib.sha256(repr(conditions).encode()).hexdigest()[:8]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -282,6 +297,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--force", action="store_true", help="キャッシュがあっても推論し直す")
     args = p.parse_args(argv)
+    # 途中で失敗すると結果の表が出ないので、推論の前に全部の値を確かめる
+    if not all(0 <= overlap < args.chunk_seconds for overlap in args.overlaps):
+        p.error("--overlaps は 0 以上、--chunk-seconds 未満にしてください")
     if args.rules is None:
         args.rules = [rule for rule in RULES if args.word_timestamps or rule != "word"]
     if "word" in args.rules and not args.word_timestamps:
@@ -298,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     ref_text = "".join(ref_lines)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     suffix = "_words" if args.word_timestamps else ""
-    key = input_key(args.wav)
+    key = f"{input_key(args.wav)}_{conditions_key()}"
 
     transcribe = None
     rows: list[tuple[str, float, float, float, float, float, int]] = []

@@ -140,3 +140,31 @@ def test_file_stem_differs_by_input_and_condition(field: str, value: Any) -> Non
     )
 
     assert dataclasses.replace(base, **{field: value}).file_stem != base.file_stem
+
+
+@pytest.mark.parametrize(
+    "option",
+    [["--overlap-seconds", "-3"], ["--overlap-seconds", "30"], ["--chunk-seconds", "0"]],
+)
+def test_invalid_overlap_is_rejected(option: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        bench_models.parse_args(["sample.wav", *option])
+
+
+def test_ensure_writable_keeps_files(tmp_path: Path) -> None:
+    new = tmp_path / "sub" / "new.json"
+    bench_models.ensure_writable(new)
+    assert not new.exists()
+
+    existing = tmp_path / "existing.json"
+    existing.write_text("old", encoding="utf-8")
+    bench_models.ensure_writable(existing)
+    assert existing.read_text(encoding="utf-8") == "old"
+
+
+def test_unwritable_json_fails_before_measurement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with patch.object(bench_models, "ensure_writable", side_effect=PermissionError("denied")):
+        assert bench_models.main(["sample.wav", "--json", str(tmp_path / "r.json")]) == 1
+    assert "--json" in capsys.readouterr().err
