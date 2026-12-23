@@ -92,7 +92,7 @@ def test_pipeline_emits_owned_segments_without_dupes(tmp_path: Path) -> None:
     assert code == 0
     assert lines == ["前半", "境界A", "後半"]
     assert progress.processed_seconds == pytest.approx(7.0, abs=0.05)
-    assert len(fake.calls) >= 2
+    assert len(fake.calls) == 2
 
 
 def _words(chunk_start: float, *items: tuple[float, str]) -> tuple[Word, ...]:
@@ -195,7 +195,7 @@ def test_pipeline_splits_boundary_segment_by_words(tmp_path: Path) -> None:
 
 def test_pipeline_processes_tail_chunk(tmp_path: Path) -> None:
     wav = tmp_path / "b.wav"
-    # 5秒: chunk0 [0,4] のあと、開始3から残り2秒 ≥ min_tail → 端数
+    # 5秒: chunk0 [0,4] の終端を超えた長さが1秒 ≥ min_tail → 端数 [3,5]
     _write_silence_wav(wav, seconds=5.0)
     fake = FakeTranscriber(
         [
@@ -208,6 +208,63 @@ def test_pipeline_processes_tail_chunk(tmp_path: Path) -> None:
     assert code == 0
     assert lines == ["一", "尾"]
     assert len(fake.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("seconds", "n_chunks"),
+    [(4.0, 1), (4.9, 1), (7.0, 2), (7.9, 2)],
+)
+def test_pipeline_does_not_retranscribe_covered_overlap(
+    tmp_path: Path, seconds: float, n_chunks: int
+) -> None:
+    """前のチャンクの終端を超えた長さが短ければ、端数を推論せず、前のチャンクを最終にする。"""
+    wav = tmp_path / "e.wav"
+    _write_silence_wav(wav, seconds=seconds)
+    # 各チャンクの末尾の重なり区間(チャンク内 3.6秒)の語
+    fake = FakeTranscriber(
+        [[Segment(start=3.6, end=3.8, text=f"末尾{i}")] for i in range(n_chunks + 1)]
+    )
+    code, lines, progress = _run_pipeline(wav, fake)
+    assert code == 0
+    assert len(fake.calls) == n_chunks
+    # 最終チャンク以外の末尾の語は、次のチャンクの担当なので出ない
+    assert lines == [f"末尾{n_chunks - 1}"]
+    assert progress.processed_seconds == pytest.approx(seconds)
+
+
+def test_pipeline_does_not_spin_when_ready_samples_round_down(tmp_path: Path) -> None:
+    """チャンク長がサンプル位置に割り切れなくても、待ちと判定がずれずに処理する。"""
+    wav = tmp_path / "f.wav"
+    _write_silence_wav(wav, seconds=4.0)
+    fake = _GatedTranscriber()
+    stop = threading.Event()
+
+    class SilentAfterAudioSource(_CountingSource):
+        def __iter__(self):
+            yield from super().__iter__()
+            stop.wait()
+
+    pipeline = TranscriptionPipeline(
+        SilentAfterAudioSource(40),
+        fake,
+        MultiSink([]),
+        stop_event=stop,
+        console=_silent_console(),
+        chunk_seconds=4.00001,
+        overlap_seconds=1.0,
+        wait_timeout=0.05,
+        ui_refresh_seconds=0.05,
+    )
+    runner, result = _start_pipeline(pipeline)
+    try:
+        # 録音を止める前に、チャンク0の推論が始まる
+        assert fake.called.wait(timeout=5.0)
+    finally:
+        fake.release.set()
+        stop.set()
+        runner.join(timeout=5.0)
+    assert not runner.is_alive()
+    assert result == [0]
 
 
 def test_pipeline_skips_chunk_on_transcriber_error(tmp_path: Path) -> None:

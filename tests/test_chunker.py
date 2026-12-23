@@ -9,8 +9,8 @@ import pytest
 from loopscribe.chunker import (
     ChunkSpan,
     chunk_ready_at,
+    chunk_ready_samples,
     chunk_span,
-    is_chunk_ready,
     ownership_bounds,
     owns_segment,
     step_seconds,
@@ -43,8 +43,13 @@ def test_chunk_span_with_clipped_end() -> None:
 def test_chunk_ready() -> None:
     assert chunk_ready_at(0, chunk_seconds=30.0, overlap_seconds=3.0) == 30.0
     assert chunk_ready_at(1, chunk_seconds=30.0, overlap_seconds=3.0) == 57.0
-    assert is_chunk_ready(0, 29.9, chunk_seconds=30.0, overlap_seconds=3.0) is False
-    assert is_chunk_ready(0, 30.0, chunk_seconds=30.0, overlap_seconds=3.0) is True
+    assert chunk_ready_samples(0, chunk_seconds=30.0, overlap_seconds=3.0) == 480_000
+    assert chunk_ready_samples(1, chunk_seconds=30.0, overlap_seconds=3.0) == 912_000
+
+
+def test_chunk_ready_samples_rounds_to_sample() -> None:
+    # サンプル位置に割り切れない長さは、丸めたサンプル数で判定する
+    assert chunk_ready_samples(0, chunk_seconds=4.00001, overlap_seconds=1.0) == 64_000
 
 
 def test_ownership_middle_of_overlap() -> None:
@@ -85,12 +90,21 @@ def test_tail_span_when_long_enough() -> None:
     assert tail.end == 40.0
 
 
-def test_tail_span_skipped_when_shorter_than_min() -> None:
-    # チャンク0処理後、録音 27.5 秒 → 残り 0.5 < 1.0
+@pytest.mark.parametrize(
+    ("recorded", "next_index"),
+    [
+        (30.0, 1),  # チャンク0の終端ちょうど。重なりの3秒はカバー済み
+        (30.9, 1),
+        (57.0, 2),
+        (57.9, 2),
+        (0.9, 0),
+    ],
+)
+def test_tail_span_skipped_when_shorter_than_min(recorded: float, next_index: int) -> None:
     assert (
         tail_span_after_stop(
-            27.5,
-            1,
+            recorded,
+            next_index,
             chunk_seconds=30.0,
             overlap_seconds=3.0,
             min_tail_seconds=1.0,
@@ -99,9 +113,27 @@ def test_tail_span_skipped_when_shorter_than_min() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("recorded", "next_index", "start"),
+    [
+        (31.0, 1, 27.0),  # チャンク0の終端を1秒超えた
+        (58.0, 2, 54.0),
+        (1.0, 0, 0.0),  # 前のチャンクが無ければ、録音全体の長さで判定する
+    ],
+)
+def test_tail_span_at_min_length(recorded: float, next_index: int, start: float) -> None:
+    tail = tail_span_after_stop(
+        recorded,
+        next_index,
+        chunk_seconds=30.0,
+        overlap_seconds=3.0,
+        min_tail_seconds=1.0,
+    )
+    assert tail == ChunkSpan(next_index, start, recorded)
+
+
 def test_short_chunk_params_for_tests() -> None:
     # 数秒の wav 向けに定数を小さく渡せる
     span = chunk_span(0, chunk_seconds=4.0, overlap_seconds=1.0)
     assert span.end == 4.0
-    assert is_chunk_ready(1, 7.0, chunk_seconds=4.0, overlap_seconds=1.0)
-    assert not is_chunk_ready(1, 6.9, chunk_seconds=4.0, overlap_seconds=1.0)
+    assert chunk_ready_samples(1, chunk_seconds=4.0, overlap_seconds=1.0) == 112_000
