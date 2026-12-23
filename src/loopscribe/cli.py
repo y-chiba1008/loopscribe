@@ -8,6 +8,7 @@ import importlib.metadata
 import math
 import os
 import signal
+import stat
 import sys
 import threading
 import wave
@@ -484,7 +485,14 @@ def devices_cmd() -> None:
 
 def _show_settings(console: Console, settings: Settings) -> None:
     """設定ファイルの場所と、各項目の現在値・既定値を表示する。"""
-    missing = "" if settings.path.is_file() else "(未作成)"
+    try:
+        exists = stat.S_ISREG(settings.path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        exists = False
+    except OSError:
+        # 権限が無いなどで有無が分からないときは、付けない(理由は下の警告に出る)
+        exists = True
+    missing = "" if exists else "(未作成)"
     console.print(f"設定ファイル: {settings.path}{missing}")
     _print_settings_warnings(console, settings)
     for item in ITEMS:
