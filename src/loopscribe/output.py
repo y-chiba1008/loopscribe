@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,6 +19,21 @@ _PATH_SEPARATORS = ("/", "\\")
 
 # 出力の失敗として扱う例外。rich の Console は、出力先のパイプが閉じると SystemExit を出す
 OUTPUT_ERRORS = (Exception, SystemExit)
+
+
+def print_safely(console: Console, markup: str, *, plain: str) -> bool:
+    """`markup` をコンソールに出す。出せなければ `plain` を標準エラー出力に出して False を返す。"""
+    try:
+        console.print(markup)
+    except OUTPUT_ERRORS:
+        pass
+    else:
+        # パイプが閉じた後の rich の Console は quiet になり、例外を出さずに捨てる
+        if not console.quiet:
+            return True
+    with contextlib.suppress(OSError, ValueError):
+        print(plain, file=sys.stderr, flush=True)
+    return False
 
 
 def normalize_output_name(

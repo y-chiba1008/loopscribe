@@ -34,7 +34,7 @@ from loopscribe.constants import (
     SIGNAL_POLL_SECONDS,
     UI_REFRESH_SECONDS,
 )
-from loopscribe.output import OUTPUT_ERRORS, AbsoluteSegment, Sink
+from loopscribe.output import OUTPUT_ERRORS, AbsoluteSegment, Sink, print_safely
 from loopscribe.progress import ProgressReporter
 from loopscribe.transcriber import Segment, Transcriber
 
@@ -86,6 +86,7 @@ class TranscriptionPipeline:
       `chunk_seconds` 以上にする(次のチャンクの分を読めないと止まるため)。
     - `process_backlog_on_stop=False`: 停止の指示で、処理中のチャンクを終えたら
       残りを処理せずに終える。取得や出力の失敗による停止では、ライブ入力と同じく残りを処理する。
+      ただし出力の失敗の後でも、`interrupt_event`(ユーザーの中断)がセットされたら残りは処理しない。
 
     出力(Sink)の書き込みに失敗したら、警告を出して録音を停止し、残りを処理して終了コード1にする。
     """
@@ -98,6 +99,7 @@ class TranscriptionPipeline:
         *,
         stop_event: threading.Event,
         console: Console,
+        interrupt_event: threading.Event | None = None,
         sample_rate: int = SAMPLE_RATE,
         chunk_seconds: float = CHUNK_SECONDS,
         overlap_seconds: float = OVERLAP_SECONDS,
@@ -117,6 +119,7 @@ class TranscriptionPipeline:
         self._transcriber = transcriber
         self._sink = sink
         self._stop_event = stop_event
+        self._interrupt_event = interrupt_event
         self._console = console
         self._sample_rate = sample_rate
         self._chunk_seconds = chunk_seconds
@@ -157,11 +160,6 @@ class TranscriptionPipeline:
     @property
     def progress(self) -> PipelineProgress:
         return self._progress
-
-    @property
-    def failed(self) -> bool:
-        """文字起こしや出力に失敗したか(結果が欠けている可能性がある)。"""
-        return self._failed
 
     def run(self) -> int:
         """パイプラインを実行し、終了コードを返す(0=正常、1=取得・出力などの失敗)。
@@ -204,10 +202,14 @@ class TranscriptionPipeline:
     def _warn(self, message: str) -> None:
         if self._on_warning is not None:
             self._on_warning(message)
-        else:
-            # コンソールへの出力自体が失敗していても、呼び出し元の処理は続ける
-            with contextlib.suppress(*OUTPUT_ERRORS):
-                self._console.print(f"[yellow]警告:[/yellow] {message}")
+            return
+        printed = print_safely(
+            self._console, f"[yellow]警告:[/yellow] {message}", plain=f"警告: {message}"
+        )
+        if not printed:
+            # コンソールが使えないことも、出力の失敗として扱う
+            self._failed = True
+            self._stop_event.set()
 
     def _append_converted(self, samples: NDArray[np.int16]) -> None:
         self._buffer.append(samples)
@@ -235,12 +237,13 @@ class TranscriptionPipeline:
 
     def _interrupted(self) -> bool:
         """停止の指示で、残りを処理せずに終えるか。"""
-        return (
-            not self._process_backlog_on_stop
-            and self._stop_event.is_set()
-            and not self._capture.failed
-            and not self._failed
-        )
+        if self._process_backlog_on_stop or not self._stop_event.is_set():
+            return False
+        if self._capture.failed:
+            return False
+        # 出力の失敗による停止では残りを処理する。その後のユーザーの中断には従う
+        user_interrupted = self._interrupt_event is not None and self._interrupt_event.is_set()
+        return not self._failed or user_interrupted
 
     def _on_capture_finished(self) -> None:
         self._buffer.close()

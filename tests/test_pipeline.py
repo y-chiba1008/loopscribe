@@ -664,7 +664,6 @@ def test_pipeline_write_failure_stops_and_processes_backlog(
         on_warning=warnings.append,
     )
     assert pipeline.run() == 1
-    assert pipeline.failed
     assert stop.is_set()
     assert failing.writes == 2
     assert lines == ["一", "二"]
@@ -721,3 +720,76 @@ def test_pipeline_transcribe_thread_crash_stops_and_returns_1(
     assert stop.is_set()
     assert len(warnings) == 1
     assert "unexpected" in warnings[0]
+
+
+class _BrokenFile(StringIO):
+    """`broken` を立てた後は、書き込みに失敗する出力先。"""
+
+    broken = False
+
+    def write(self, text: str) -> int:
+        if self.broken:
+            raise OSError("disk full")
+        return super().write(text)
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_pipeline_broken_console_warns_to_stderr_and_returns_1(
+    quiet: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """警告をコンソールに出せなければ、stderr に出して停止し、終了コード1。
+
+    `quiet` は、パイプが閉じた後の rich の Console(例外なしで捨てる)に当たる。
+    """
+    file = _BrokenFile()
+    file.broken = True
+    console = Console(file=file, force_terminal=False, width=120, quiet=quiet)
+    stop = threading.Event()
+    pipeline = TranscriptionPipeline(
+        _CountingSource(70),
+        FakeTranscriber(error_on_call=0),
+        MultiSink([]),
+        stop_event=stop,
+        console=console,
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        lag_warn_seconds=0.0,
+        wait_timeout=0.05,
+    )
+    assert pipeline.run() == 1
+    assert stop.is_set()
+    assert "推論に失敗" in capsys.readouterr().err
+
+
+def test_pipeline_user_interrupt_after_write_failure_skips_backlog() -> None:
+    """出力の失敗の後でも、ユーザーが中断したら残りは処理しない。"""
+    interrupt = threading.Event()
+
+    class InterruptingSink:
+        def write(self, segment: AbsoluteSegment) -> None:
+            interrupt.set()
+            raise OSError("broken")
+
+        def close(self) -> None:
+            return
+
+    fake = FakeTranscriber(
+        [[Segment(start=0.5, end=0.7, text="一")], [Segment(start=1.0, end=1.2, text="二")]]
+    )
+    pipeline = TranscriptionPipeline(
+        _CountingSource(300),
+        fake,
+        InterruptingSink(),
+        stop_event=threading.Event(),
+        interrupt_event=interrupt,
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        wait_timeout=0.05,
+        read_ahead_seconds=8.0,
+        process_backlog_on_stop=False,
+        on_warning=lambda _message: None,
+    )
+    assert pipeline.run() == 1
+    # チャンク0の書き込み(中断)の直後のチャンク1だけを推論し、以降は推論しない
+    assert len(fake.calls) == 2

@@ -45,10 +45,12 @@ from loopscribe.errors import (
 from loopscribe.models import DEFAULT_MODEL, MODELS, get_model
 from loopscribe.models.base import ModelSpec
 from loopscribe.output import (
+    OUTPUT_ERRORS,
     ConsoleSink,
     MultiSink,
     TxtSink,
     normalize_output_name,
+    print_safely,
     unique_output_path,
 )
 from loopscribe.pipeline import PipelineProgress, TranscriptionPipeline
@@ -224,10 +226,13 @@ def _handle_sigint(
     *,
     first_message: str,
     on_force_exit: Callable[[], None] | None = None,
+    interrupt: threading.Event | None = None,
 ) -> Generator[None]:
     """Ctrl+C 1回目で `stop` をセットする。
 
     2回目は `on_force_exit` を呼んで、終了コード130で即時終了する。
+    `interrupt` は、`stop` が他の理由でセットされる場合に、Ctrl+C を区別するためにセットする。
+    表示に失敗しても、停止の処理は続ける。
     """
     interrupt_count = 0
 
@@ -235,10 +240,14 @@ def _handle_sigint(
         nonlocal interrupt_count
         interrupt_count += 1
         if interrupt_count == 1:
-            console.print(f"\n停止信号を受け取りました。{first_message}")
+            with contextlib.suppress(*OUTPUT_ERRORS):
+                console.print(f"\n停止信号を受け取りました。{first_message}")
+            if interrupt is not None:
+                interrupt.set()
             stop.set()
             return
-        console.print("\n2回目の停止信号です。直ちに終了します。")
+        with contextlib.suppress(*OUTPUT_ERRORS):
+            console.print("\n2回目の停止信号です。直ちに終了します。")
         if on_force_exit is not None:
             with contextlib.suppress(Exception):
                 on_force_exit()
@@ -365,11 +374,13 @@ def run_file_transcription(
         input_name=input_path.name,
     )
     sink = MultiSink([ConsoleSink(console), txt_sink])
+    user_interrupt = threading.Event()
     with _handle_sigint(
         console,
         stop,
         first_message="処理中のチャンクを終えて終了します...",
         on_force_exit=sink.close,
+        interrupt=user_interrupt,
     ):
         console.print(f"文字起こしを開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
         console.print(f"入力: {input_path} (音声 {format_duration(total_seconds)})")
@@ -382,6 +393,7 @@ def run_file_transcription(
                 transcriber,
                 sink,
                 stop_event=stop,
+                interrupt_event=user_interrupt,
                 console=console,
                 lag_warn_seconds=0.0,
                 buffer_warn_mb=math.inf,
@@ -395,20 +407,16 @@ def run_file_transcription(
             if code == 0 and not interrupted:
                 reporter.update(total_seconds, total_seconds)
 
+        processed = format_duration(progress.processed_seconds)
+        amount = f"処理済み {processed} / 音声 {format_duration(total_seconds)}"
         if interrupted:
-            console.print(
-                f"中断しました(処理済み {format_duration(progress.processed_seconds)}"
-                f" / 音声 {format_duration(total_seconds)}): {txt_sink.path}"
-            )
-            return 130
-        if pipeline.failed:
-            console.print(
-                "出力などに失敗したため、結果が欠けている可能性があります"
-                f"(処理済み {format_duration(progress.processed_seconds)}"
-                f" / 音声 {format_duration(total_seconds)}): {txt_sink.path}"
-            )
-            return code
-        console.print(f"文字起こしを終了しました: {txt_sink.path}")
+            message = f"中断しました({amount}): {txt_sink.path}"
+            code = 130
+        elif code != 0:
+            message = f"失敗したため、結果が欠けている可能性があります({amount}): {txt_sink.path}"
+        else:
+            message = f"文字起こしを終了しました: {txt_sink.path}"
+        print_safely(console, message, plain=message)
         return code
 
 

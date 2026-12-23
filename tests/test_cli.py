@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import signal
 import sys
 import threading
 import wave
@@ -17,7 +18,7 @@ from typer.testing import CliRunner
 
 from loopscribe.audio.wasapi import OutputDeviceInfo
 from loopscribe.audio.wavfile import WavFileSource
-from loopscribe.cli import app, run_file_transcription
+from loopscribe.cli import _handle_sigint, app, run_file_transcription
 from loopscribe.config import read_raw
 from loopscribe.errors import DeviceNotFoundError, ModelUnavailableError
 from loopscribe.models.kotoba import KotobaModel
@@ -598,6 +599,82 @@ def test_run_file_transcription_write_failure_returns_1(
     assert "disk full" in output
     assert "結果が欠けている可能性があります" in output
     assert "文字起こしを終了しました" not in output
+
+
+def test_run_file_transcription_broken_console_keeps_txt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """途中からコンソールに書けなくても、txt に書き、stderr に知らせて終了コード1。"""
+
+    class BreaksAtText(StringIO):
+        broken = False
+
+        def write(self, text: str) -> int:
+            self.broken = self.broken or "こんにちは" in text
+            if self.broken:
+                raise OSError("disk full")
+            return super().write(text)
+
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=2.0)
+    fake = FakeTranscriber([[Segment(start=0.5, end=1.0, text="こんにちは")]])
+    _patch_transcribe(monkeypatch, _FakeSpec(transcriber=fake))
+    console = Console(file=BreaksAtText(), force_terminal=False, width=200, highlight=False)
+
+    code = run_file_transcription(
+        WavFileSource(wav),
+        console=console,
+        input_path=wav,
+        output_path=tmp_path / "meeting.txt",
+    )
+    assert code == 1
+    assert "こんにちは" in (tmp_path / "meeting.txt").read_text(encoding="utf-8")
+    error = capsys.readouterr().err
+    assert "出力の書き込みに失敗" in error
+    assert "結果が欠けている可能性があります" in error
+
+
+def test_run_file_transcription_read_failure_is_not_reported_as_finished(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class FailingSource(WavFileSource):
+        def __iter__(self):
+            yield from super().__iter__()
+            raise OSError("read error")
+
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=2.0)
+    _patch_transcribe(monkeypatch)
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=False, width=200, highlight=False)
+
+    code = run_file_transcription(
+        FailingSource(wav),
+        console=console,
+        input_path=wav,
+        output_path=tmp_path / "meeting.txt",
+    )
+    assert code == 1
+    assert "結果が欠けている可能性があります" in stream.getvalue()
+    assert "文字起こしを終了しました" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), SystemExit(1)])
+def test_handle_sigint_sets_stop_even_if_print_fails(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    console = Console(file=StringIO())
+
+    def _fail(*_args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(console, "print", _fail)
+    stop = threading.Event()
+    interrupt = threading.Event()
+    with _handle_sigint(console, stop, first_message="", interrupt=interrupt):
+        signal.raise_signal(signal.SIGINT)
+    assert stop.is_set()
+    assert interrupt.is_set()
 
 
 def test_config_shows_defaults_when_file_missing(config_file: Path) -> None:
