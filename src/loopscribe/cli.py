@@ -42,8 +42,10 @@ from loopscribe.errors import (
     ConfigError,
     FatalStartupError,
     InvalidOutputNameError,
+    ModelLoadError,
     ModelUnavailableError,
 )
+from loopscribe.model import cache_reset_hint
 from loopscribe.models import DEFAULT_MODEL, MODELS, get_model
 from loopscribe.models.base import ModelSpec
 from loopscribe.output import (
@@ -51,6 +53,7 @@ from loopscribe.output import (
     ConsoleSink,
     MultiSink,
     TxtSink,
+    check_output_writable,
     error_text,
     normalize_output_name,
     print_safely,
@@ -100,9 +103,7 @@ OutputDirOption = Annotated[
         "-o",
         "--output-dir",
         help="出力ファイルの保存先ディレクトリ(既定: カレントディレクトリ)",
-        file_okay=False,
-        dir_okay=True,
-        writable=True,
+        # 書き込めるかは check_output_writable で調べる。ここで調べると終了コード2になる
         resolve_path=False,
     ),
 ]
@@ -194,18 +195,51 @@ def resolve_output_path(console: Console, output_dir: Path, stem: str, suffix: s
     return path
 
 
+def _output_error_text(path: Path, exc: OSError) -> Text:
+    return error_text(f"出力先に書き込めません: {path}: {exc}")
+
+
+def _check_writable(console: Console, path: Path) -> None:
+    """`path` に書き込めることを確かめる。確認用のファイルを消せなければ警告する。"""
+    if not check_output_writable(path):
+        console.print(
+            warning_text(f"確認用の空のファイルを削除できませんでした: {path}"), soft_wrap=True
+        )
+
+
+def _resolve_writable_output(console: Console, output_dir: Path, stem: str, suffix: str) -> Path:
+    """出力先を決めて、書き込めることを確かめる。書き込めなければ終了コード1。"""
+    path = output_dir / f"{stem}{suffix}"
+    try:
+        path = resolve_output_path(console, output_dir, stem, suffix)
+        _check_writable(console, path)
+    except OSError as exc:
+        console.print(_output_error_text(path, exc), soft_wrap=True)
+        raise typer.Exit(1) from exc
+    return path
+
+
 def _resolve_named_output(
     console: Console, output_dir: Path, output_name: str | None, suffix: str
 ) -> Path | None:
-    """`-n` の名前を検査し、出力先を決める(未指定なら None)。不正な名前は終了コード1。"""
+    """`-n` の名前を検査し、出力先を決める。不正な名前や書き込めない出力先は終了コード1。
+
+    未指定なら、書き込めることだけを確かめて None を返す(名前は開始時刻から後で作る)。
+    """
     if output_name is None:
+        path = output_dir / f"{datetime.now().strftime(OUTPUT_NAME_FORMAT)}{suffix}"
+        try:
+            _check_writable(console, path)
+        except OSError as exc:
+            console.print(_output_error_text(path, exc), soft_wrap=True)
+            raise typer.Exit(1) from exc
         return None
     try:
         stem = normalize_output_name(output_name)
     except InvalidOutputNameError as exc:
         console.print(error_text(exc), soft_wrap=True)
         raise typer.Exit(1) from exc
-    return resolve_output_path(console, output_dir, stem, suffix)
+    return _resolve_writable_output(console, output_dir, stem, suffix)
 
 
 def _open_loopback_source(console: Console, device: str | None) -> AudioSource:
@@ -278,8 +312,23 @@ def _load_transcriber(console: Console, model_name: str) -> tuple[ModelSpec, Tra
         console.print(error_text(exc), soft_wrap=True)
         return None
 
-    with model_loading_status(console, model_name=spec.repo_id):
-        transcriber = spec.load(model_path)
+    try:
+        with model_loading_status(console, model_name=spec.repo_id):
+            try:
+                transcriber = spec.load(model_path)
+            except MemoryError as exc:
+                raise ModelLoadError(
+                    f"メモリが足りないため、モデル '{spec.repo_id}' を読み込めません"
+                ) from exc
+            except Exception as exc:
+                # 壊れたファイルで出る例外の型は、ライブラリごとに違う
+                raise ModelLoadError(
+                    f"モデル '{spec.repo_id}' を読み込めません: {exc}\n"
+                    f"{cache_reset_hint(model_path)}"
+                ) from exc
+    except ModelLoadError as exc:
+        console.print(error_text(exc), soft_wrap=True)
+        return None
     return spec, transcriber
 
 
@@ -318,37 +367,53 @@ def run_transcription(
     """
     stop = stop_event if stop_event is not None else threading.Event()
 
-    loaded = _load_transcriber(console, model_name)
-    if loaded is None:
-        return 1
-    spec, transcriber = loaded
+    # 失敗してどこで抜けても、ソースと txt を閉じる(二重に閉じてもよい)
+    with contextlib.closing(source):
+        loaded = _load_transcriber(console, model_name)
+        if loaded is None:
+            return 1
+        spec, transcriber = loaded
 
-    started_at = datetime.now()
-    txt_path = output_path or resolve_output_path(
-        console, output_dir, started_at.strftime(OUTPUT_NAME_FORMAT), TRANSCRIPT_SUFFIX
-    )
-    txt_sink = _open_txt_sink(console, txt_path, started_at=started_at, model_name=spec.repo_id)
-    txt_path = txt_sink.path
-
-    sink = MultiSink([ConsoleSink(console), txt_sink])
-    with _handle_sigint(
-        console, stop, first_message="録音を止め、残りを処理します...", on_force_exit=sink.close
-    ):
-        console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
-        console.print(Text(f"出力: {txt_path}"), soft_wrap=True)
-
-        progress = PipelineProgress()
-        with ProgressReporter(console) as reporter:
-            pipeline = TranscriptionPipeline(
-                source,
-                transcriber,
-                sink,
-                stop_event=stop,
-                console=console,
-                progress=progress,
-                reporter=reporter,
+        started_at = datetime.now()
+        txt_path = output_path or output_dir / (
+            f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{TRANSCRIPT_SUFFIX}"
+        )
+        try:
+            if output_path is None:
+                txt_path = resolve_output_path(console, output_dir, txt_path.stem, txt_path.suffix)
+            txt_sink = _open_txt_sink(
+                console, txt_path, started_at=started_at, model_name=spec.repo_id
             )
-            return pipeline.run()
+        except OSError as exc:
+            console.print(_output_error_text(txt_path, exc), soft_wrap=True)
+            return 1
+        txt_path = txt_sink.path
+
+        sink = MultiSink([ConsoleSink(console), txt_sink])
+        with (
+            contextlib.closing(txt_sink),
+            _handle_sigint(
+                console,
+                stop,
+                first_message="録音を止め、残りを処理します...",
+                on_force_exit=sink.close,
+            ),
+        ):
+            console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
+            console.print(Text(f"出力: {txt_path}"), soft_wrap=True)
+
+            progress = PipelineProgress()
+            with ProgressReporter(console) as reporter:
+                pipeline = TranscriptionPipeline(
+                    source,
+                    transcriber,
+                    sink,
+                    stop_event=stop,
+                    console=console,
+                    progress=progress,
+                    reporter=reporter,
+                )
+                return pipeline.run()
 
 
 def run_file_transcription(
@@ -365,70 +430,79 @@ def run_file_transcription(
     Ctrl+C 1回目で、処理中のチャンクを終えてそこまでを出力し、終了コード130を返す。
     """
     stop = stop_event if stop_event is not None else threading.Event()
-    total_seconds = source.duration_seconds
+    # 失敗してどこで抜けても、ソースと txt を閉じる(二重に閉じてもよい)
+    with contextlib.closing(source):
+        total_seconds = source.duration_seconds
 
-    loaded = _load_transcriber(console, model_name)
-    if loaded is None:
-        with contextlib.suppress(Exception):
-            source.close()
-        return 1
-    spec, transcriber = loaded
+        loaded = _load_transcriber(console, model_name)
+        if loaded is None:
+            return 1
+        spec, transcriber = loaded
 
-    started_at = datetime.now()
-    txt_sink = _open_txt_sink(
-        console,
-        output_path,
-        started_at=started_at,
-        model_name=spec.repo_id,
-        input_name=input_path.name,
-    )
-    sink = MultiSink([ConsoleSink(console), txt_sink])
-    user_interrupt = threading.Event()
-    with _handle_sigint(
-        console,
-        stop,
-        first_message="処理中のチャンクを終えて終了します...",
-        on_force_exit=sink.close,
-        interrupt=user_interrupt,
-    ):
-        console.print(f"文字起こしを開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
-        console.print(
-            Text(f"入力: {input_path} (音声 {format_duration(total_seconds)})"), soft_wrap=True
-        )
-        console.print(Text(f"出力: {txt_sink.path}"), soft_wrap=True)
-
-        progress = PipelineProgress()
-        with ProgressReporter(console, total_seconds=total_seconds) as reporter:
-            pipeline = TranscriptionPipeline(
-                source,
-                transcriber,
-                sink,
-                stop_event=stop,
-                interrupt_event=user_interrupt,
-                console=console,
-                lag_warn_seconds=0.0,
-                buffer_warn_mb=math.inf,
-                read_ahead_seconds=FILE_READ_AHEAD_SECONDS,
-                process_backlog_on_stop=False,
-                progress=progress,
-                reporter=reporter,
+        started_at = datetime.now()
+        try:
+            txt_sink = _open_txt_sink(
+                console,
+                output_path,
+                started_at=started_at,
+                model_name=spec.repo_id,
+                input_name=input_path.name,
             )
-            code = pipeline.run()
-            interrupted = code == 0 and stop.is_set()
-            if code == 0 and not interrupted:
-                reporter.update(total_seconds, total_seconds)
+        except OSError as exc:
+            console.print(_output_error_text(output_path, exc), soft_wrap=True)
+            return 1
+        sink = MultiSink([ConsoleSink(console), txt_sink])
+        user_interrupt = threading.Event()
+        with (
+            contextlib.closing(txt_sink),
+            _handle_sigint(
+                console,
+                stop,
+                first_message="処理中のチャンクを終えて終了します...",
+                on_force_exit=sink.close,
+                interrupt=user_interrupt,
+            ),
+        ):
+            console.print(f"文字起こしを開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
+            console.print(
+                Text(f"入力: {input_path} (音声 {format_duration(total_seconds)})"), soft_wrap=True
+            )
+            console.print(Text(f"出力: {txt_sink.path}"), soft_wrap=True)
 
-        processed = format_duration(progress.processed_seconds)
-        amount = f"処理済み {processed} / 音声 {format_duration(total_seconds)}"
-        if interrupted:
-            message = f"中断しました({amount}): {txt_sink.path}"
-            code = 130
-        elif code != 0:
-            message = f"失敗したため、結果が欠けている可能性があります({amount}): {txt_sink.path}"
-        else:
-            message = f"文字起こしを終了しました: {txt_sink.path}"
-        print_safely(console, Text(message), plain=message)
-        return code
+            progress = PipelineProgress()
+            with ProgressReporter(console, total_seconds=total_seconds) as reporter:
+                pipeline = TranscriptionPipeline(
+                    source,
+                    transcriber,
+                    sink,
+                    stop_event=stop,
+                    interrupt_event=user_interrupt,
+                    console=console,
+                    lag_warn_seconds=0.0,
+                    buffer_warn_mb=math.inf,
+                    read_ahead_seconds=FILE_READ_AHEAD_SECONDS,
+                    process_backlog_on_stop=False,
+                    progress=progress,
+                    reporter=reporter,
+                )
+                code = pipeline.run()
+                interrupted = code == 0 and stop.is_set()
+                if code == 0 and not interrupted:
+                    reporter.update(total_seconds, total_seconds)
+
+            processed = format_duration(progress.processed_seconds)
+            amount = f"処理済み {processed} / 音声 {format_duration(total_seconds)}"
+            if interrupted:
+                message = f"中断しました({amount}): {txt_sink.path}"
+                code = 130
+            elif code != 0:
+                message = (
+                    f"失敗したため、結果が欠けている可能性があります({amount}): {txt_sink.path}"
+                )
+            else:
+                message = f"文字起こしを終了しました: {txt_sink.path}"
+            print_safely(console, Text(message), plain=message)
+            return code
 
 
 def run_recording(
@@ -447,10 +521,12 @@ def run_recording(
     stop = stop_event if stop_event is not None else threading.Event()
 
     started_at = datetime.now()
-    wav_path = output_path or resolve_output_path(
-        console, output_dir, started_at.strftime(OUTPUT_NAME_FORMAT), RECORDING_SUFFIX
+    wav_path = output_path or output_dir / (
+        f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{RECORDING_SUFFIX}"
     )
     try:
+        if output_path is None:
+            wav_path = resolve_output_path(console, output_dir, wav_path.stem, wav_path.suffix)
         wav_path.parent.mkdir(parents=True, exist_ok=True)
         while True:
             try:
@@ -618,22 +694,36 @@ def transcribe_cmd(
     """wav ファイル(16bit PCM)を文字起こしする。"""
     console = _make_console()
     model_name = resolve_model(console, model)
-    if not filename.is_file():
+    # Path.is_file() は、Python 3.14 では権限がないなどの理由でも False を返すので使わない
+    try:
+        found = stat.S_ISREG(filename.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        found = False
+    except OSError as exc:
+        console.print(error_text(f"wav を読み込めません: {filename}: {exc}"), soft_wrap=True)
+        raise typer.Exit(1) from exc
+    if not found:
         console.print(error_text(f"入力ファイルがありません: {filename}"), soft_wrap=True)
         raise typer.Exit(1)
     try:
         source = WavFileSource(filename)
-    except (wave.Error, EOFError, ValueError, OSError) as exc:
-        console.print(error_text(f"wav を読み込めません: {filename}: {exc}"), soft_wrap=True)
+    except (wave.Error, EOFError, ValueError, OSError, RuntimeError) as exc:
+        # 壊れたチャンクでは、wave がメッセージのない RuntimeError を出す
+        reason = str(exc) or "ファイルが壊れています"
+        console.print(error_text(f"wav を読み込めません: {filename}: {reason}"), soft_wrap=True)
         raise typer.Exit(1) from exc
 
     try:
-        txt_path = _resolve_named_output(console, output_dir, output_name, TRANSCRIPT_SUFFIX)
+        if output_name is None:
+            txt_path = _resolve_writable_output(
+                console, output_dir, filename.stem, TRANSCRIPT_SUFFIX
+            )
+        else:
+            txt_path = _resolve_named_output(console, output_dir, output_name, TRANSCRIPT_SUFFIX)
     except typer.Exit:
         source.close()
         raise
-    if txt_path is None:
-        txt_path = resolve_output_path(console, output_dir, filename.stem, TRANSCRIPT_SUFFIX)
+    assert txt_path is not None
 
     code = run_file_transcription(
         source,

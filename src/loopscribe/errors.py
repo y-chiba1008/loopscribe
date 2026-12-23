@@ -17,6 +17,10 @@ class ModelUnavailableError(FatalStartupError):
     """モデルが未取得で、取得にも失敗した。"""
 
 
+class ModelLoadError(FatalStartupError):
+    """取得済みのモデルを読み込めない。"""
+
+
 class InvalidOutputNameError(FatalStartupError):
     """`-n/--output-name` の値が、ファイル名として使えない。"""
 
