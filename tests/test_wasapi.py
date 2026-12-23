@@ -257,3 +257,9 @@ def test_import_pyaudio_wraps_import_error(monkeypatch: pytest.MonkeyPatch) -> N
 
     with pytest.raises(FatalStartupError, match="pyaudiowpatch"):
         _import_pyaudio()
+
+
+def test_print_device_list_keeps_brackets_in_name() -> None:
+    console = Console(record=True, width=120)
+    print_device_list([_device(index=1, name="Mic [usb] [/] :smile:")], console=console)
+    assert "Mic [usb] [/] :smile:" in console.export_text()

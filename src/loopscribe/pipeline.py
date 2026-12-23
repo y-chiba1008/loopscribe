@@ -34,7 +34,7 @@ from loopscribe.constants import (
     SIGNAL_POLL_SECONDS,
     UI_REFRESH_SECONDS,
 )
-from loopscribe.output import OUTPUT_ERRORS, AbsoluteSegment, Sink, print_safely
+from loopscribe.output import OUTPUT_ERRORS, AbsoluteSegment, Sink, print_safely, warning_text
 from loopscribe.progress import ProgressReporter
 from loopscribe.transcriber import Segment, Transcriber
 
@@ -203,9 +203,7 @@ class TranscriptionPipeline:
         if self._on_warning is not None:
             self._on_warning(message)
             return
-        printed = print_safely(
-            self._console, f"[yellow]警告:[/yellow] {message}", plain=f"警告: {message}"
-        )
+        printed = print_safely(self._console, warning_text(message), plain=f"警告: {message}")
         if not printed:
             # コンソールが使えないことも、出力の失敗として扱う
             self._failed = True

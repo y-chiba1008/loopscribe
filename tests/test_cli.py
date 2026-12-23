@@ -816,3 +816,27 @@ def test_config_does_not_crash_when_file_cannot_be_stated(
     assert result.exit_code == 0
     assert "警告" in result.stdout
     assert "未作成" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("argument", "shown"),
+    [("default-model=[/]", "[/]"), ("[/x]=small", "[/x]"), ("[draft]", "[draft]")],
+)
+def test_config_shows_brackets_in_arguments(config_file: Path, argument: str, shown: str) -> None:
+    """角括弧を含む値がエラー文に入っても、書式として解釈せずに表示する。"""
+    result = runner.invoke(app, ["config", argument])
+    assert result.exit_code == 1
+    assert shown in result.stdout
+
+
+def test_config_warning_shows_brackets(config_file: Path) -> None:
+    config_file.write_text('default-model = "[/]"\n', encoding="utf-8")
+    result = runner.invoke(app, ["config"])
+    assert result.exit_code == 0
+    assert "[/]" in result.stdout
+
+
+def test_transcribe_missing_file_shows_brackets(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["transcribe", "[draft] [/x].wav"])
+    assert result.exit_code == 1
+    assert "[draft] [/x].wav" in result.stdout
