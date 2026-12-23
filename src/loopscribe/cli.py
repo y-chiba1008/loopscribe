@@ -245,17 +245,21 @@ def _handle_sigint(
         nonlocal interrupt_count
         interrupt_count += 1
         if interrupt_count == 1:
-            with contextlib.suppress(*OUTPUT_ERRORS):
-                console.print(f"\n停止信号を受け取りました。{first_message}")
+            # 表示の失敗や待ちに影響されないように、停止の指示を先に出す
             if interrupt is not None:
                 interrupt.set()
             stop.set()
+            with contextlib.suppress(*OUTPUT_ERRORS):
+                console.print(f"\n停止信号を受け取りました。{first_message}")
             return
         with contextlib.suppress(*OUTPUT_ERRORS):
             console.print("\n2回目の停止信号です。直ちに終了します。")
         if on_force_exit is not None:
             with contextlib.suppress(Exception):
                 on_force_exit()
+        # os._exit では rich の終了処理が動かないので、隠したカーソルをここで戻す
+        with contextlib.suppress(*OUTPUT_ERRORS):
+            console.show_cursor(True)
         os._exit(130)
 
     previous = signal.signal(signal.SIGINT, _on_sigint)
@@ -469,7 +473,8 @@ def run_recording(
         with RecordingReporter(console) as reporter:
             recorder = Recorder(source, writer, stop_event=stop, console=console, reporter=reporter)
             code = recorder.run()
-        console.print(Text(f"録音を終了しました: {wav_path}"), soft_wrap=True)
+        message = f"録音を終了しました: {wav_path}"
+        print_safely(console, Text(message), plain=message)
         return code
 
 

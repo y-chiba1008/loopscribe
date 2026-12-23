@@ -220,7 +220,10 @@ class WasapiLoopbackSource:
         self._channels = device.loopback_channels
         self._queue: queue.SimpleQueue[object] = queue.SimpleQueue()
         self._closed = False
+        # `_closed` の変更と、それを前提にする処理(ストリームの登録と状態の確認)を排他にする
         self._close_lock = threading.Lock()
+        # close() が後始末を終えて番兵を積んだら立てる
+        self._close_done = threading.Event()
         self._pyaudio_mod: Any | None = None
         self._pa: Any | None = None
         self._stream: Any | None = None
@@ -245,16 +248,10 @@ class WasapiLoopbackSource:
             try:
                 item = self._queue.get(timeout=self._queue_poll_seconds)
             except queue.Empty:
-                if self._closed:
+                # close() の途中なら、番兵が届くまで待つ(直前に積まれたブロックを落とさない)
+                if self._close_done.is_set() and self._queue.empty():
                     break
-                if self._stream_error is not None:
-                    raise RuntimeError(
-                        f"音声の取得に失敗しました: {self._stream_error}"
-                    ) from self._stream_error
-                if self._stream is not None and not self._stream.is_active():
-                    raise RuntimeError(
-                        "音声ストリームが停止しました(デバイス切断の可能性)"
-                    ) from None
+                self._raise_if_stream_failed()
                 continue
 
             if item is _SENTINEL:
@@ -272,35 +269,48 @@ class WasapiLoopbackSource:
                 f"音声の取得に失敗しました: {self._stream_error}"
             ) from self._stream_error
 
+    def _raise_if_stream_failed(self) -> None:
+        """close() していないのにストリームが止まっていたら RuntimeError。"""
+        # 確認の途中で close() がストリームを止めると、切断と取り違えるので排他にする
+        with self._close_lock:
+            if self._closed:
+                return
+            if self._stream_error is not None:
+                raise RuntimeError(
+                    f"音声の取得に失敗しました: {self._stream_error}"
+                ) from self._stream_error
+            if self._stream is not None and not self._stream.is_active():
+                raise RuntimeError("音声ストリームが停止しました(デバイス切断の可能性)")
+
     def close(self) -> None:
         with self._close_lock:
             if self._closed:
                 return
             self._closed = True
-        stream = self._stream
+        self._release(self._stream, self._pa)
+        self._stream = None
+        self._pa = None
+        self._queue.put(_SENTINEL)
+        self._close_done.set()
+
+    @staticmethod
+    def _release(stream: Any | None, pa: Any | None) -> None:
         if stream is not None:
             with contextlib.suppress(Exception):
                 if stream.is_active():
                     stream.stop_stream()
             with contextlib.suppress(Exception):
                 stream.close()
-            self._stream = None
-        pa = self._pa
         if pa is not None:
             with contextlib.suppress(Exception):
                 pa.terminate()
-            self._pa = None
-        self._queue.put(_SENTINEL)
 
     def _ensure_started(self) -> None:
-        if self._started:
+        if self._started or self._closed:
             return
-        if self._closed:
-            raise ValueError("close 済みの WasapiLoopbackSource は読めない")
         pyaudio_mod = _import_pyaudio()
         self._pyaudio_mod = pyaudio_mod
         pa = pyaudio_mod.PyAudio()
-        self._pa = pa
         try:
             stream = pa.open(
                 format=pyaudio_mod.paInt16,
@@ -314,13 +324,19 @@ class WasapiLoopbackSource:
         except Exception as exc:
             with contextlib.suppress(Exception):
                 pa.terminate()
-            self._pa = None
             raise FatalStartupError(
                 f"ループバックストリームを開けませんでした"
                 f"([{self._device.loopback_index}] {self._device.loopback_name}): {exc}"
             ) from exc
-        self._stream = stream
-        self._started = True
+        # 開いている間に close() された場合、close() はこのストリームを知らないので、ここで閉じる。
+        # 開く処理はロックの外で行い、close() を呼ぶスレッドを待たせない
+        with self._close_lock:
+            if not self._closed:
+                self._pa = pa
+                self._stream = stream
+                self._started = True
+                return
+        self._release(stream, pa)
 
     def _callback(
         self,

@@ -89,8 +89,8 @@ class AudioCapture:
             )
         except Exception as exc:
             self._failed = True
-            self._on_warning(f"音声の取得に失敗したため録音を停止します: {exc}")
             self._stop_event.set()
+            self._on_warning(f"音声の取得に失敗したため録音を停止します: {exc}")
         finally:
             with contextlib.suppress(Exception):
                 self._source.close()

@@ -59,8 +59,6 @@ class WavFileSource:
         return self._nframes / self._sample_rate
 
     def __iter__(self) -> Iterator[NDArray[np.float32]]:
-        if self._closed:
-            raise ValueError("close 済みの WavFileSource は読めない")
         while True:
             with self._lock:
                 if self._closed:

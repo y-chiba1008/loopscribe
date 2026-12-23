@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from io import StringIO
 
+import pytest
 from rich.console import Console
+from rich.progress import Progress
 
 from loopscribe.progress import (
     ProgressReporter,
@@ -95,3 +97,20 @@ def test_model_loading_status_non_tty() -> None:
     text = stream.getvalue()
     assert "モデルを読み込み中: tiny" in text
     assert "モデルの読み込みが完了しました" in text
+
+
+@pytest.mark.parametrize("error", [OSError("broken console"), SystemExit(1)])
+def test_reporters_ignore_display_failures(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    for name in ("start", "stop", "update"):
+        monkeypatch.setattr(Progress, name, _fail)
+    console = Console(file=StringIO(), force_terminal=True)
+
+    with ProgressReporter(console) as reporter:
+        reporter.update(1.0, 2.0)
+    with RecordingReporter(console) as recording:
+        recording.update(1.0, 100)

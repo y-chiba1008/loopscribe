@@ -230,3 +230,30 @@ def test_recorder_warning_keeps_brackets(tmp_path: Path) -> None:
     )
     assert recorder.run() == 1
     assert "[/tmp/x]" in stream.getvalue()
+
+
+def test_recorder_write_failure_stops_even_if_console_is_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailingWriter(WavWriter):
+        def write(self, samples: np.ndarray) -> None:
+            raise OSError("disk full")
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError("broken console")
+
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0, sample_rate=16_000, channels=1)
+    console = _console()
+    monkeypatch.setattr(console, "print", _fail)
+    stop = threading.Event()
+    recorder = Recorder(
+        WavFileSource(wav),
+        FailingWriter(tmp_path / "out.wav"),
+        stop_event=stop,
+        console=console,
+        ui_refresh_seconds=0.05,
+    )
+
+    assert recorder.run() == 1
+    assert stop.is_set()

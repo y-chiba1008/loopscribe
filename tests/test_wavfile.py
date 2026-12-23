@@ -80,3 +80,17 @@ def test_wavfile_source_rejects_non_pcm16(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="16bit"):
         WavFileSource(path)
+
+
+def test_wavfile_source_closed_before_iteration_ends_cleanly(tmp_path: Path) -> None:
+    path = tmp_path / "a.wav"
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16_000)
+        wf.writeframes(b"\x00\x00" * 100)
+    source = WavFileSource(path)
+
+    source.close()
+
+    assert list(source) == []
