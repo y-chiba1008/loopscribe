@@ -17,9 +17,8 @@ from loopscribe.capture import AudioCapture
 from loopscribe.chunker import (
     ChunkSpan,
     OwnershipBounds,
-    chunk_ready_at,
+    chunk_ready_samples,
     chunk_span,
-    is_chunk_ready,
     ownership_bounds,
     step_seconds,
     tail_span_after_stop,
@@ -291,26 +290,13 @@ class TranscriptionPipeline:
         while True:
             if self._interrupted():
                 break
-            need = round(
-                chunk_ready_at(
-                    index,
-                    chunk_seconds=self._chunk_seconds,
-                    overlap_seconds=self._overlap_seconds,
-                )
-                * self._sample_rate
-            )
+            need = self._ready_samples(index)
             while not self._buffer.wait_for(need, timeout=self._wait_timeout):
                 if self._buffer.closed or self._interrupted():
                     break
             if self._interrupted():
                 break
-            recorded = self._buffer.total_samples / self._sample_rate
-            if is_chunk_ready(
-                index,
-                recorded,
-                chunk_seconds=self._chunk_seconds,
-                overlap_seconds=self._overlap_seconds,
-            ):
+            if self._buffer.total_samples >= need:
                 span = chunk_span(
                     index,
                     chunk_seconds=self._chunk_seconds,
@@ -326,13 +312,9 @@ class TranscriptionPipeline:
             if self._buffer.closed:
                 break
 
-        recorded = self._buffer.total_samples / self._sample_rate
-        while not self._interrupted() and is_chunk_ready(
-            index,
-            recorded,
-            chunk_seconds=self._chunk_seconds,
-            overlap_seconds=self._overlap_seconds,
-        ):
+        total = self._buffer.total_samples
+        recorded = total / self._sample_rate
+        while not self._interrupted() and total >= self._ready_samples(index):
             span = chunk_span(
                 index,
                 chunk_seconds=self._chunk_seconds,
@@ -372,6 +354,14 @@ class TranscriptionPipeline:
             # 端数が MIN_TAIL 未満で捨てた場合も、表示上は追いついたことにする
             if recorded > 0 and self._progress.processed_seconds < recorded and tail is None:
                 self._progress.processed_seconds = recorded
+
+    def _ready_samples(self, index: int) -> int:
+        return chunk_ready_samples(
+            index,
+            sample_rate=self._sample_rate,
+            chunk_seconds=self._chunk_seconds,
+            overlap_seconds=self._overlap_seconds,
+        )
 
     def _transcribe_span(self, span: ChunkSpan) -> list[Segment]:
         start = round(span.start * self._sample_rate)

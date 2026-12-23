@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from loopscribe.constants import CHUNK_SECONDS, MIN_TAIL_SECONDS, OVERLAP_SECONDS
+from loopscribe.constants import CHUNK_SECONDS, MIN_TAIL_SECONDS, OVERLAP_SECONDS, SAMPLE_RATE
 
 
 @dataclass(frozen=True)
@@ -68,17 +68,19 @@ def chunk_ready_at(
     return chunk_span(index, chunk_seconds=chunk_seconds, overlap_seconds=overlap_seconds).end
 
 
-def is_chunk_ready(
+def chunk_ready_samples(
     index: int,
-    recorded_seconds: float,
     *,
+    sample_rate: int = SAMPLE_RATE,
     chunk_seconds: float = CHUNK_SECONDS,
     overlap_seconds: float = OVERLAP_SECONDS,
-) -> bool:
-    """録音がチャンク index の終端に達していれば True。"""
-    return recorded_seconds >= chunk_ready_at(
-        index, chunk_seconds=chunk_seconds, overlap_seconds=overlap_seconds
-    )
+) -> int:
+    """チャンク index の処理を始めてよい録音サンプル数。
+
+    待つ側と判定する側で丸め方がずれないように、判定はこのサンプル数で行う。
+    """
+    seconds = chunk_ready_at(index, chunk_seconds=chunk_seconds, overlap_seconds=overlap_seconds)
+    return round(seconds * sample_rate)
 
 
 def ownership_bounds(
@@ -131,12 +133,15 @@ def tail_span_after_stop(
 
     まだカバーされていない末尾が min_tail_seconds 以上あれば、
     [next_index の開始, recorded_seconds] を返す。それ未満なら None。
+    前のチャンクがある(next_index > 0)場合、重なり区間は前のチャンクがカバー済みなので、
+    前のチャンクの終端を超えた長さで判定する。
     None のとき、直前のチャンクを最終チャンク(is_last=True)として扱うのは呼び出し側の責務。
     """
     if next_index < 0:
         raise ValueError("next_index は 0 以上であること")
     start = next_index * step_seconds(chunk_seconds, overlap_seconds)
-    remaining = recorded_seconds - start
+    covered_end = start + overlap_seconds if next_index > 0 else 0.0
+    remaining = recorded_seconds - covered_end
     if remaining < min_tail_seconds:
         return None
     return ChunkSpan(index=next_index, start=start, end=recorded_seconds)
