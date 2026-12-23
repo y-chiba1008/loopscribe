@@ -87,8 +87,8 @@ def cache_reset_hint(model_dir: Path) -> str:
     """
     target = model_dir.parent.parent if model_dir.parent.name == "snapshots" else model_dir
     return (
-        "モデルのファイルが壊れている可能性があります。"
-        f"次のフォルダを削除してから、もう一度実行すると取り直します: {target}"
+        "モデルのファイルが壊れている可能性があります(メモリ不足など、他の原因の場合もあります)。"
+        f"壊れている場合は、次のフォルダを削除してから、もう一度実行すると取り直します: {target}"
     )
 
 

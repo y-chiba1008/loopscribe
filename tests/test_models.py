@@ -91,15 +91,16 @@ def test_kotoba_revision_is_pinned_to_commit() -> None:
 # --- small ---
 
 
-def test_small_transcriber_uses_fixed_parameters() -> None:
+def test_small_transcriber_uses_fixed_parameters(tmp_path: Path) -> None:
+    (tmp_path / "tokenizer.json").touch()
     mock_model = MagicMock()
     mock_model.transcribe.return_value = _raw_result()
     with patch("loopscribe.models.small.WhisperModel", return_value=mock_model) as mock_cls:
-        tr = SmallModel().load(Path("/models/small"), cpu_threads=3)
+        tr = SmallModel().load(tmp_path, cpu_threads=3)
 
     assert isinstance(tr, SmallTranscriber)
     mock_cls.assert_called_once_with(
-        str(Path("/models/small")), device="cpu", compute_type="int8", cpu_threads=3
+        str(Path(str(tmp_path))), device="cpu", compute_type="int8", cpu_threads=3
     )
     assert tr.transcribe(np.zeros(16_000, dtype=np.float32)) == [
         Segment(start=0.0, end=1.0, text="こんにちは")
@@ -117,7 +118,8 @@ def test_small_transcriber_uses_fixed_parameters() -> None:
 # --- kotoba ---
 
 
-def test_kotoba_transcriber_uses_batched_pipeline() -> None:
+def test_kotoba_transcriber_uses_batched_pipeline(tmp_path: Path) -> None:
+    (tmp_path / "tokenizer.json").touch()
     mock_pipeline = MagicMock()
     mock_pipeline.transcribe.return_value = _raw_result()
     with (
@@ -126,11 +128,11 @@ def test_kotoba_transcriber_uses_batched_pipeline() -> None:
             "loopscribe.models.kotoba.BatchedInferencePipeline", return_value=mock_pipeline
         ) as mock_batched,
     ):
-        tr = KotobaModel().load(Path("/models/kotoba"), cpu_threads=6)
+        tr = KotobaModel().load(tmp_path, cpu_threads=6)
 
     assert isinstance(tr, KotobaTranscriber)
     mock_cls.assert_called_once_with(
-        str(Path("/models/kotoba")), device="cpu", compute_type="int8", cpu_threads=6
+        str(Path(str(tmp_path))), device="cpu", compute_type="int8", cpu_threads=6
     )
     mock_batched.assert_called_once_with(mock_cls.return_value)
     assert tr.transcribe(np.zeros(16_000, dtype=np.float64)) == [
@@ -225,3 +227,9 @@ def test_fix_alignment_heads_rejects_non_object_config(tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text("[]", encoding="utf-8")
     with pytest.raises(ModelUnavailableError, match="削除してから"):
         fix_alignment_heads(tmp_path)
+
+
+@pytest.mark.parametrize("spec", [SmallModel(), KotobaModel()])
+def test_load_rejects_missing_tokenizer(tmp_path: Path, spec: SmallModel | KotobaModel) -> None:
+    with pytest.raises(FileNotFoundError, match="tokenizer"):
+        spec.load(tmp_path)

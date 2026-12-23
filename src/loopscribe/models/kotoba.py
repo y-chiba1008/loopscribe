@@ -72,10 +72,11 @@ def fix_alignment_heads(
             Path(tmp_name).unlink(missing_ok=True)
             raise
     except (OSError, ValueError) as exc:
-        raise ModelUnavailableError(
-            f"モデルの設定({config_path})を修正できませんでした: {exc}\n"
-            f"{cache_reset_hint(model_dir)}"
-        ) from exc
+        message = f"モデルの設定({config_path})を修正できませんでした: {exc}"
+        # 権限やディスクの空きが原因の場合は、取り直しても直らないので案内しない
+        if isinstance(exc, (FileNotFoundError, ValueError)):
+            message = f"{message}\n{cache_reset_hint(model_dir)}"
+        raise ModelUnavailableError(message) from exc
     return True
 
 
@@ -134,4 +135,5 @@ class KotobaModel(ModelSpec):
         fix_alignment_heads(model_dir)
 
     def load(self, model_dir: Path, *, cpu_threads: int = CPU_THREADS) -> KotobaTranscriber:
+        self.check_files(model_dir)
         return KotobaTranscriber(model_dir, cpu_threads=cpu_threads)

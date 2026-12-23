@@ -103,9 +103,7 @@ OutputDirOption = Annotated[
         "-o",
         "--output-dir",
         help="出力ファイルの保存先ディレクトリ(既定: カレントディレクトリ)",
-        file_okay=False,
-        dir_okay=True,
-        writable=True,
+        # 書き込めるかは check_output_writable で調べる。ここで調べると終了コード2になる
         resolve_path=False,
     ),
 ]
@@ -201,12 +199,20 @@ def _output_error_text(path: Path, exc: OSError) -> Text:
     return error_text(f"出力先に書き込めません: {path}: {exc}")
 
 
+def _check_writable(console: Console, path: Path) -> None:
+    """`path` に書き込めることを確かめる。確認用のファイルを消せなければ警告する。"""
+    if not check_output_writable(path):
+        console.print(
+            warning_text(f"確認用の空のファイルを削除できませんでした: {path}"), soft_wrap=True
+        )
+
+
 def _resolve_writable_output(console: Console, output_dir: Path, stem: str, suffix: str) -> Path:
     """出力先を決めて、書き込めることを確かめる。書き込めなければ終了コード1。"""
     path = output_dir / f"{stem}{suffix}"
     try:
         path = resolve_output_path(console, output_dir, stem, suffix)
-        check_output_writable(path)
+        _check_writable(console, path)
     except OSError as exc:
         console.print(_output_error_text(path, exc), soft_wrap=True)
         raise typer.Exit(1) from exc
@@ -223,7 +229,7 @@ def _resolve_named_output(
     if output_name is None:
         path = output_dir / f"{datetime.now().strftime(OUTPUT_NAME_FORMAT)}{suffix}"
         try:
-            check_output_writable(path)
+            _check_writable(console, path)
         except OSError as exc:
             console.print(_output_error_text(path, exc), soft_wrap=True)
             raise typer.Exit(1) from exc
@@ -310,6 +316,10 @@ def _load_transcriber(console: Console, model_name: str) -> tuple[ModelSpec, Tra
         with model_loading_status(console, model_name=spec.repo_id):
             try:
                 transcriber = spec.load(model_path)
+            except MemoryError as exc:
+                raise ModelLoadError(
+                    f"メモリが足りないため、モデル '{spec.repo_id}' を読み込めません"
+                ) from exc
             except Exception as exc:
                 # 壊れたファイルで出る例外の型は、ライブラリごとに違う
                 raise ModelLoadError(
@@ -684,11 +694,14 @@ def transcribe_cmd(
     """wav ファイル(16bit PCM)を文字起こしする。"""
     console = _make_console()
     model_name = resolve_model(console, model)
+    # Path.is_file() は、Python 3.14 では権限がないなどの理由でも False を返すので使わない
     try:
-        found = filename.is_file()
-    except OSError:
-        # 名前が長すぎる、権限がないなど。下で開いたときのエラーを出す
-        found = True
+        found = stat.S_ISREG(filename.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        found = False
+    except OSError as exc:
+        console.print(error_text(f"wav を読み込めません: {filename}: {exc}"), soft_wrap=True)
+        raise typer.Exit(1) from exc
     if not found:
         console.print(error_text(f"入力ファイルがありません: {filename}"), soft_wrap=True)
         raise typer.Exit(1)

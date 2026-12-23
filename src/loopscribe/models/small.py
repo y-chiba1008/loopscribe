@@ -63,4 +63,5 @@ class SmallModel(ModelSpec):
     repo_id = REPO_ID
 
     def load(self, model_dir: Path, *, cpu_threads: int = CPU_THREADS) -> SmallTranscriber:
+        self.check_files(model_dir)
         return SmallTranscriber(model_dir, cpu_threads=cpu_threads)

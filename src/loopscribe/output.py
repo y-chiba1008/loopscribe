@@ -108,11 +108,12 @@ def unique_output_path(output_dir: Path, stem: str, suffix: str) -> Path:
     return path
 
 
-def check_output_writable(path: Path) -> None:
+def check_output_writable(path: Path) -> bool:
     """`path` を新規作成できるかを、実際に作って確かめる。できなければ OSError。
 
     権限や名前の長さは OS ごとに扱いが違うので、調べずに試す。
     作ったファイルとディレクトリは消す。同名のファイルがあれば、何もしない。
+    作ったファイルを消せずに残った場合だけ False を返す。
     """
     # 深い順に並ぶので、この順で消せる
     missing = [parent for parent in (path.parent, *path.parent.parents) if not parent.exists()]
@@ -121,9 +122,12 @@ def check_output_writable(path: Path) -> None:
         try:
             path.open("xb").close()
         except FileExistsError:
-            return
-        with contextlib.suppress(OSError):
+            return True
+        try:
             path.unlink()
+        except OSError:
+            return False
+        return True
     finally:
         for directory in missing:
             with contextlib.suppress(OSError):
@@ -211,14 +215,17 @@ class TxtSink:
     ) -> None:
         self._path = Path(path)
         self._file: TextIO = self._path.open("x", encoding=encoding, newline="\n")
-        header = format_header(started_at, model_name=model_name, input_name=input_name)
         try:
+            header = format_header(started_at, model_name=model_name, input_name=input_name)
             self._file.write(header + "\n")
             self._file.flush()
         except Exception:
             # 閉じるときの flush も失敗することがあるので、元の例外を優先する
             with contextlib.suppress(OSError):
                 self._file.close()
+            # この呼び出しで新規作成したファイルなので、消してよい
+            with contextlib.suppress(OSError):
+                self._path.unlink()
             raise
 
     @property

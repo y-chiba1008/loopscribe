@@ -41,6 +41,15 @@ class ModelSpec(ABC):
         """取得したモデルのファイルを、必要なら修正する。既定では何もしない。"""
         return None
 
+    def check_files(self, model_dir: Path) -> None:
+        """読み込みに必要なファイルがあるかを調べる。無ければ FileNotFoundError。
+
+        tokenizer.json が無いと、faster-whisper は別のモデルのものをネットワークから取得する。
+        ほかのファイルの欠落は、読み込みでエラーになる。
+        """
+        if not (model_dir / "tokenizer.json").is_file():
+            raise FileNotFoundError(f"tokenizer.json がありません: {model_dir}")
+
     @abstractmethod
     def load(self, model_dir: Path, *, cpu_threads: int = CPU_THREADS) -> Transcriber:
         """ローカルのモデルを読み込み、このモデル用の Transcriber を返す。"""

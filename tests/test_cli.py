@@ -1028,3 +1028,47 @@ def test_device_not_found_shows_hint_once(monkeypatch: pytest.MonkeyPatch, tmp_p
 
     _assert_startup_error(result, "999")
     assert result.stdout.count("loopscribe devices") == 1
+
+
+def test_output_dir_without_write_permission_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    out_dir.chmod(0o555)
+    if os.access(out_dir, os.W_OK):
+        pytest.skip("書き込みを禁止できない環境")
+    _patch_transcribe(monkeypatch)
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(out_dir)])
+
+    _assert_startup_error(result, "出力先に書き込めません")
+
+
+def test_transcribe_unreadable_input_shows_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_transcribe(monkeypatch)
+
+    result = runner.invoke(app, ["transcribe", str(tmp_path / ("a" * 300)), "-o", str(tmp_path)])
+
+    _assert_startup_error(result, "wav を読み込めません")
+
+
+def test_model_load_memory_error_does_not_suggest_deleting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class _NoMemorySpec(_FakeSpec):
+        def load(self, model_path: Path) -> FakeTranscriber:
+            raise MemoryError
+
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0)
+    _patch_transcribe(monkeypatch, _NoMemorySpec())
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    _assert_startup_error(result, "メモリが足りない")
+    assert "削除" not in result.stdout

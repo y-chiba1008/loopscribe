@@ -265,3 +265,26 @@ def test_check_output_writable_keeps_existing_file(tmp_path: Path) -> None:
     path.write_text("既存", encoding="utf-8")
     check_output_writable(path)
     assert path.read_text(encoding="utf-8") == "既存"
+
+
+def test_check_output_writable_reports_leftover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _deny(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "unlink", _deny)
+    assert check_output_writable(tmp_path / "out.txt") is False
+
+
+def test_txt_sink_removes_file_when_header_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fail(*args: object, **kwargs: object) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("loopscribe.output.format_header", lambda *a, **k: _fail())
+    path = tmp_path / "out.txt"
+    with pytest.raises(OSError, match="disk full"):
+        TxtSink(path, started_at=datetime(2026, 1, 1), model_name="small")
+    assert not path.exists()
