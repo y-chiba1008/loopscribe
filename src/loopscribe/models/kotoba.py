@@ -21,6 +21,9 @@ from loopscribe.models.base import ModelSpec
 from loopscribe.transcriber import Segment, as_mono_float32, to_segments
 
 REPO_ID = "kotoba-tech/kotoba-whisper-v2.0-faster"
+# 検証したコミットに固定する。下の ALIGNMENT_HEADS がこの重みの構成(デコーダー2層)を前提にしている。
+# 変えるときは、推論と語ごとの時刻を検証し直す(Issue #59)
+REVISION = "f44edd35eaeb2274e85ac7b31fb2c6f59ff1c4bc"
 COMPUTE_TYPE = "int8"
 # beam=5 はわずかに悪化する(Issue #29)
 BEAM_SIZE = 1
@@ -121,6 +124,7 @@ class KotobaTranscriber:
 class KotobaModel(ModelSpec):
     name = "kotoba"
     repo_id = REPO_ID
+    revision = REVISION
 
     def fix_files(self, model_dir: Path) -> None:
         fix_alignment_heads(model_dir)

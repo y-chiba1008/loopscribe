@@ -264,6 +264,13 @@ Windowsでは `Event.wait()` をタイムアウトなしで呼ぶとシグナル
 - **速度**: kotoba-whisper は開発機(Ryzen 5 3600、WSL2)で RTF 0.76〜1.00、対象PC(i5-8350U)では RTF 1.6〜2.2 以上で、遅れが累積する。
   対象PCでは `small` を使う。kotoba-whisper はRAMも多く使う(モデル約1.5GB)。
 
+**kotoba-whisper のリビジョンの固定**
+
+- 検証したコミットに固定して取得する(`models/kotoba.py` の `REVISION`。決定ログ#23)。下の `alignment_heads` の上書きが、
+  現在の重みの構成を前提にしているため。取得する時期によらず、同じモデルになる。
+- 配布元の改善を取り込むには、新しいコミットで推論と語ごとの時刻を検証して、`REVISION` を更新する。
+- `revision` を渡すには、faster-whisper 1.2.0 以降が必要。`small` は固定しない。
+
 **kotoba-whisper の設定の修正(`alignment_heads`)**
 
 - 語ごとの時刻(`word_timestamps=True`)は、ctranslate2 の `align()` で求める。デコーダーの特定の層とヘッドの cross-attention から、
@@ -468,3 +475,4 @@ RTF>1のモデルを選ぶ場合は、想定する録音時間と、終了後に
 | 20 | `start` と `download-model` に `--model {small,kotoba}`(既定 `small`)を追加する。推論パラメータはオプションにせず、モデルごとのファイルに固定値で持つ(§6.8)。`constants.py` にはモデルに依存しない値だけを残す。`CPU_THREADS` は論理コア数の半分にする。kotoba-whisper の `alignment_heads` は、HFキャッシュの `config.json` をその場で置き換えて直す | ユーザー確認済み(2026-11-08)。JSUTでの検証で、kotoba-whisper は VADで区切った15秒以下のクリップごとに時刻トークンありで推論すると、CER が small より約15〜25%低かった(RTF は開発機で 0.76〜1.00)。対象PCでは遅すぎるので、開発機などで切り替えて使う。推論パラメータはユーザーが調整しきれないので、オプションにしない。`alignment_heads` を直さないと `word_timestamps=True` で異常終了する。`files=` でメモリから渡す方法はRAMが倍になるので採らない。Windowsでの速度の計測は省く。詳細は Issue #29、実装は Issue #32 |
 | 21 | サブコマンドを6つ(`start` / `record` / `transcribe` / `download-model` / `devices` / `config`)にする。`models` サブコマンドは作らない。`start` / `record` / `transcribe` に `-n/--output-name` を付ける(§5.1)。`record` は16kHz・モノラル・16bit PCM の wav にバッファに溜めずに追記する。`transcribe` の入力は 16bit PCM の wav だけにし、ファイル入力のときだけ先読みに上限を設ける(ライブ入力で未処理の音声を破棄しない方針は変えない)。`scripts/run_wav.py` は `transcribe` の実装時に削除する。設定ファイルは TOML で、書き出しのために `tomli-w` を依存に追加する。項目は `default-model` だけ | ユーザー確認済み(2026-11-08)。#20 で kotoba-whisper を選べるようになったが、対象PCでは遅れが累積する。`record` で録音しておき、余裕があるときに `transcribe` で処理できるようにする。`--model` のヘルプに選択肢が出るので、`models` は不要。`-n` で同名のファイルがあれば、上書きせずに連番を付ける(録音や文字起こしの結果を失わないため)。詳細は Issue #30、実装は Issue #34〜#37 |
 | 22 | 設定ファイルは TOML。場所は Windows が `%APPDATA%\loopscribe\config.toml`、それ以外が `$XDG_CONFIG_HOME/loopscribe/config.toml`(既定 `~/.config`)で、`LOOPSCRIBE_CONFIG` で変えられる。項目は `default-model` だけで、優先順位は CLIオプション > 設定ファイル > 既定。`config` サブコマンドで表示・更新する(`config 項目名=値`、空の値で既定に戻す)。書き出しに `tomli-w` を依存に追加する。起動時の設定ファイルの問題は警告して無視し、`config` での更新はエラーで止める(壊れたファイルを上書きしない) | ユーザー確認済み(2026-11-08、Issue #37)。`tomli-w` の追加も確認済み。手で書いたコメントは `config` の更新で消えるので、§5.2 に明記する。詳細は Issue #37 |
+| 23 | 外部から取得する kotoba-whisper のモデルと、ReazonSpeech のデータセットは、コミットを指定して固定する。faster-whisper の下限を 1.2.0 に上げる | ユーザー確認済み(Issue #59)。kotoba-whisper は、`alignment_heads` の上書きが現在のモデル構造を前提にしている。データセットは `trust_remote_code=True` で配布元の読み込みスクリプトを実行するので、中身を確認したコミットだけを使う。配布元の改善を取り込むには、検証してコードを更新する必要がある。データセットのスクリプトが外部サーバーから取得する音声と書き起こしは、固定の対象外 |
