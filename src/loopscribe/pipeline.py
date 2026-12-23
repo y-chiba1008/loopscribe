@@ -239,7 +239,7 @@ class TranscriptionPipeline:
                 self._progress.processed_seconds = recorded
 
     def _maybe_warn_buffer(self) -> None:
-        bytes_used = self._buffer.total_samples * 2
+        bytes_used = self._buffer.held_samples * 2
         mb = bytes_used / (1024 * 1024)
         if mb > self._buffer_warn_mb and not self._buffer_warned:
             self._buffer_warned = True

@@ -534,6 +534,64 @@ def test_pipeline_capture_failure_still_processes_backlog_without_backlog_mode()
     assert lines == ["一", "二"]
 
 
+def test_pipeline_no_buffer_warning_when_only_total_exceeds() -> None:
+    """録音の累計が閾値を超えても、保持量が閾値以下なら警告しない。"""
+    warnings: list[str] = []
+    pipeline = TranscriptionPipeline(
+        _CountingSource(300),
+        FakeTranscriber(),
+        MultiSink([]),
+        stop_event=threading.Event(),
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        lag_warn_seconds=10_000.0,
+        # 累計は30秒(約0.92MB)。保持量は先読みの上限により約8秒(約0.25MB)までに収まる
+        buffer_warn_mb=0.3,
+        wait_timeout=0.05,
+        read_ahead_seconds=4.0,
+        on_warning=warnings.append,
+    )
+    assert pipeline.run() == 0
+    assert pipeline.progress.recorded_seconds == pytest.approx(30.0, abs=0.05)
+    assert warnings == []
+
+
+def test_pipeline_warns_once_when_held_buffer_exceeds() -> None:
+    """保持量が閾値を超えたら1回だけ警告し、音声は破棄せず最後まで処理する。"""
+    warnings: list[str] = []
+    fake = _GatedTranscriber()
+    pipeline = TranscriptionPipeline(
+        _CountingSource(300),
+        fake,
+        MultiSink([]),
+        stop_event=threading.Event(),
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        lag_warn_seconds=10_000.0,
+        buffer_warn_mb=0.3,
+        wait_timeout=0.05,
+        ui_refresh_seconds=0.05,
+        on_warning=warnings.append,
+    )
+    runner, result = _start_pipeline(pipeline)
+
+    # 最初の推論を止めたまま、30秒分(約0.92MB)をすべて溜める
+    deadline = time.monotonic() + 4.0
+    while pipeline.progress.recorded_seconds < 29.95 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert pipeline.progress.recorded_seconds == pytest.approx(30.0, abs=0.05)
+
+    fake.release.set()
+    runner.join(timeout=5.0)
+    assert not runner.is_alive()
+    assert result == [0]
+    assert len(warnings) == 1
+    assert "音声バッファ" in warnings[0]
+    assert pipeline.progress.processed_seconds == pytest.approx(30.0, abs=0.05)
+
+
 def test_pipeline_writes_txt(tmp_path: Path) -> None:
     wav = tmp_path / "d.wav"
     out = tmp_path / "out.txt"

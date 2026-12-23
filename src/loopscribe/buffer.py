@@ -29,6 +29,12 @@ class AudioBuffer:
             return self._total
 
     @property
+    def held_samples(self) -> int:
+        """現在保持しているサンプル数(`trim_before` で解放した分は含まない)。"""
+        with self._lock:
+            return self._total - self._origin
+
+    @property
     def closed(self) -> bool:
         with self._lock:
             return self._closed
