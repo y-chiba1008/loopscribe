@@ -53,14 +53,18 @@ def test_explicit_inference_args_override_model_defaults() -> None:
 def test_vad_off_is_rejected_for_batched_inference(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         bench_models.parse_args(["sample.wav", "--vad", "on", "off"])
-    assert KOTOBA in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert KOTOBA in err
+    assert "--models small" in err
 
     bench_models.parse_args(["sample.wav", "--models", "small", "--vad", "off"])
     bench_models.parse_args(["sample.wav", "--batch-sizes", "none", "--vad", "off"])
 
 
 @pytest.mark.parametrize("cached", [True, False])
-def test_prepare_model_pins_revision_and_fixes_config(tmp_path: Path, cached: bool) -> None:
+def test_prepare_model_pins_revision_and_fixes_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cached: bool
+) -> None:
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps({"alignment_heads": [[7, 0]]}), encoding="utf-8")
     path = str(tmp_path)
@@ -74,6 +78,7 @@ def test_prepare_model_pins_revision_and_fixes_config(tmp_path: Path, cached: bo
     if not cached:
         expected.append(call(KOTOBA, revision=revision))
     assert mock_download.call_args_list == expected
+    assert ("[download]" in capsys.readouterr().out) is not cached
     config = json.loads(config_path.read_text(encoding="utf-8"))
     assert config["alignment_heads"] == kotoba.ALIGNMENT_HEADS
 

@@ -128,6 +128,8 @@ def prepare_model(model_name: str) -> str:
     try:
         path = download_model(model_name, local_files_only=True, revision=KOTOBA_REVISION)
     except LocalEntryNotFoundError:
+        # download_model は進捗を表示しないので、止まって見えないように知らせる
+        print(f"[download] {model_name} を取得します(時間がかかります) ...", flush=True)
         path = download_model(model_name, revision=KOTOBA_REVISION)
     fix_alignment_heads(Path(path))
     return path
@@ -563,7 +565,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             if any(batch is not None for batch in resolve_inference(args, model_name)[0]):
                 p.error(
                     f"{model_name}: --vad off は BatchedInferencePipeline では使えません。"
-                    "--models から外すか、--batch-sizes none を指定してください"
+                    "VADの有無を比べるには --models small を指定してください"
                 )
     return args
 
