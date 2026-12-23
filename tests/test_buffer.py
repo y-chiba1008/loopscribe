@@ -48,6 +48,20 @@ def test_trim_before_keeps_suffix() -> None:
     assert buf.total_samples == 5
 
 
+def test_held_samples_excludes_trimmed() -> None:
+    buf = AudioBuffer()
+    assert buf.held_samples == 0
+    buf.append(_i16(1, 2, 3, 4, 5))
+    assert buf.held_samples == 5
+    buf.trim_before(2)
+    assert buf.held_samples == 3
+    buf.append(_i16(6, 7))
+    assert buf.held_samples == 5
+    buf.trim_before(7)
+    assert buf.held_samples == 0
+    assert buf.total_samples == 7
+
+
 def test_wait_for_returns_true_when_enough() -> None:
     buf = AudioBuffer()
     buf.append(_i16(1, 2, 3))
