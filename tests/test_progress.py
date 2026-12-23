@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from io import StringIO
+from typing import Any
 
 import pytest
 from rich.console import Console
@@ -114,3 +115,26 @@ def test_reporters_ignore_display_failures(
         reporter.update(1.0, 2.0)
     with RecordingReporter(console) as recording:
         recording.update(1.0, 100)
+
+
+@pytest.mark.parametrize("reporter_class", [ProgressReporter, RecordingReporter])
+def test_reporter_keeps_updating_after_first_render_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    reporter_class: type[ProgressReporter] | type[RecordingReporter],
+) -> None:
+    def _fail(_self: Progress) -> None:
+        raise OSError("broken console")
+
+    console = Console(file=StringIO(), force_terminal=True)
+    reporter = reporter_class(console)
+    original = Progress.add_task
+
+    def _add_task_then_fail(self: Progress, *args: Any, **kwargs: Any) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(Progress, "refresh", _fail)
+            original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Progress, "add_task", _add_task_then_fail)
+
+    with reporter:
+        assert reporter._task_id is not None

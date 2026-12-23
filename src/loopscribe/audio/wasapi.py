@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import queue
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -18,7 +19,11 @@ import numpy as np
 from numpy.typing import NDArray
 from rich.console import Console
 
-from loopscribe.constants import WASAPI_FRAMES_PER_BUFFER, WASAPI_QUEUE_POLL_SECONDS
+from loopscribe.constants import (
+    WASAPI_CLOSE_TIMEOUT_SECONDS,
+    WASAPI_FRAMES_PER_BUFFER,
+    WASAPI_QUEUE_POLL_SECONDS,
+)
 from loopscribe.errors import DeviceNotFoundError, FatalStartupError
 
 # イテレータ終了用の番兵
@@ -204,6 +209,7 @@ class WasapiLoopbackSource:
         *,
         frames_per_buffer: int = WASAPI_FRAMES_PER_BUFFER,
         queue_poll_seconds: float = WASAPI_QUEUE_POLL_SECONDS,
+        close_timeout_seconds: float = WASAPI_CLOSE_TIMEOUT_SECONDS,
     ) -> None:
         if frames_per_buffer <= 0:
             raise ValueError("frames_per_buffer は 1 以上であること")
@@ -216,10 +222,12 @@ class WasapiLoopbackSource:
         self._device = device
         self._frames_per_buffer = frames_per_buffer
         self._queue_poll_seconds = queue_poll_seconds
+        self._close_timeout_seconds = close_timeout_seconds
         self._sample_rate = device.loopback_sample_rate
         self._channels = device.loopback_channels
         self._queue: queue.SimpleQueue[object] = queue.SimpleQueue()
         self._closed = False
+        self._closed_at = 0.0
         # `_closed` の変更と、それを前提にする処理(ストリームの登録と状態の確認)を排他にする
         self._close_lock = threading.Lock()
         # close() が後始末を終えて番兵を積んだら立てる
@@ -249,7 +257,8 @@ class WasapiLoopbackSource:
                 item = self._queue.get(timeout=self._queue_poll_seconds)
             except queue.Empty:
                 # close() の途中なら、番兵が届くまで待つ(直前に積まれたブロックを落とさない)
-                if self._close_done.is_set() and self._queue.empty():
+                # 後始末が固まった場合は打ち切り、取得済みの音声の処理に進めるようにする
+                if self._queue.empty() and (self._close_done.is_set() or self._close_timed_out()):
                     break
                 self._raise_if_stream_failed()
                 continue
@@ -269,6 +278,12 @@ class WasapiLoopbackSource:
                 f"音声の取得に失敗しました: {self._stream_error}"
             ) from self._stream_error
 
+    def _close_timed_out(self) -> bool:
+        with self._close_lock:
+            return (
+                self._closed and time.monotonic() - self._closed_at >= self._close_timeout_seconds
+            )
+
     def _raise_if_stream_failed(self) -> None:
         """close() していないのにストリームが止まっていたら RuntimeError。"""
         # 確認の途中で close() がストリームを止めると、切断と取り違えるので排他にする
@@ -286,6 +301,7 @@ class WasapiLoopbackSource:
         with self._close_lock:
             if self._closed:
                 return
+            self._closed_at = time.monotonic()
             self._closed = True
         self._release(self._stream, self._pa)
         self._stream = None

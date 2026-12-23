@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from io import StringIO
@@ -22,6 +23,7 @@ from loopscribe.output import (
     format_line,
     format_timestamp,
     normalize_output_name,
+    print_safely,
     unique_output_path,
     warning_text,
 )
@@ -239,3 +241,14 @@ def test_labeled_text_keeps_brackets(make: Callable[[object], Text], label: str)
     console = Console(file=stream, force_terminal=False, width=200, highlight=False)
     console.print(make(ValueError("[/] [draft] :smile:")))
     assert stream.getvalue() == f"{label}: [/] [draft] :smile:\n"
+
+
+def test_print_safely_writes_to_original_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """rich が sys.stderr を差し替えていても、元の標準エラー出力に書く。"""
+    original = StringIO()
+    monkeypatch.setattr(sys, "__stderr__", original)
+    monkeypatch.setattr(sys, "stderr", StringIO())
+    console = Console(file=StringIO(), quiet=True)
+
+    assert not print_safely(console, Text("x"), plain="警告: x")
+    assert original.getvalue() == "警告: x\n"

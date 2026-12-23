@@ -627,7 +627,7 @@ def test_run_file_transcription_write_failure_returns_1(
 
 
 def test_run_file_transcription_broken_console_keeps_txt(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """途中からコンソールに書けなくても、txt に書き、stderr に知らせて終了コード1。"""
 
@@ -645,6 +645,8 @@ def test_run_file_transcription_broken_console_keeps_txt(
     fake = FakeTranscriber([[Segment(start=0.5, end=1.0, text="こんにちは")]])
     _patch_transcribe(monkeypatch, _FakeSpec(transcriber=fake))
     console = Console(file=BreaksAtText(), force_terminal=False, width=200, highlight=False)
+    stderr = StringIO()
+    monkeypatch.setattr(sys, "__stderr__", stderr)
 
     code = run_file_transcription(
         WavFileSource(wav),
@@ -654,7 +656,7 @@ def test_run_file_transcription_broken_console_keeps_txt(
     )
     assert code == 1
     assert "こんにちは" in (tmp_path / "meeting.txt").read_text(encoding="utf-8")
-    error = capsys.readouterr().err
+    error = stderr.getvalue()
     assert "出力の書き込みに失敗" in error
     assert "結果が欠けている可能性があります" in error
 

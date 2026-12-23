@@ -99,7 +99,8 @@ class ProgressReporter:
     def __enter__(self) -> ProgressReporter:
         with suppress(*OUTPUT_ERRORS):
             self._progress.start()
-            self._task_id = self._progress.add_task(
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.add_task(
                 "transcribe",
                 total=1.0,
                 completed=0,
@@ -107,6 +108,7 @@ class ProgressReporter:
                 recorded=format_duration(self._total_seconds or 0.0),
                 lag=format_duration(0.0),
             )
+        self._task_id = next(iter(self._progress.task_ids), None)
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -176,12 +178,14 @@ class RecordingReporter:
     def __enter__(self) -> RecordingReporter:
         with suppress(*OUTPUT_ERRORS):
             self._progress.start()
-            self._task_id = self._progress.add_task(
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.add_task(
                 "record",
                 total=None,
                 recorded=format_duration(0.0),
                 size=format_size(0),
             )
+        self._task_id = next(iter(self._progress.task_ids), None)
         return self
 
     def __exit__(self, *exc_info: object) -> None:

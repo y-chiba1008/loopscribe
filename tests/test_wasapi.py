@@ -348,3 +348,25 @@ def test_wasapi_source_close_waits_for_failure_check(
     assert list(source) == []
     closer.join(timeout=2.0)
     assert stopped.is_set()
+
+
+def test_wasapi_source_ends_iteration_when_close_hangs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """stop_stream が戻らなくても、反復は終わる。"""
+    source = WasapiLoopbackSource(
+        _device(index=5, name="Speakers"), queue_poll_seconds=0.01, close_timeout_seconds=0.1
+    )
+    module, _pa, stream = _fake_pyaudio()
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    release = threading.Event()
+    stream.stop_stream.side_effect = lambda: release.wait(timeout=10.0)
+    reader = threading.Thread(target=lambda: list(source), daemon=True)
+    reader.start()
+    time.sleep(0.05)
+    closer = threading.Thread(target=source.close, daemon=True)
+    closer.start()
+
+    reader.join(timeout=2.0)
+    ended = not reader.is_alive()
+    release.set()
+    closer.join(timeout=2.0)
+    assert ended

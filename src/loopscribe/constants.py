@@ -21,6 +21,8 @@ BUFFER_BLOCK_SAMPLES = SAMPLE_RATE * 10
 WASAPI_FRAMES_PER_BUFFER = 512
 # キュー待ちのタイムアウト(ストリーム停止検知用)
 WASAPI_QUEUE_POLL_SECONDS = 0.2
+# close() の後始末(ストリームの停止など)がこの秒数で終わらなければ、待たずに反復を終える
+WASAPI_CLOSE_TIMEOUT_SECONDS = 2.0
 
 LAG_WARN_SECONDS = 600.0
 BUFFER_WARN_MB = 2048.0

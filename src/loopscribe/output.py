@@ -49,8 +49,12 @@ def print_safely(console: Console, text: Text, *, plain: str) -> bool:
         # パイプが閉じた後の rich の Console は quiet になり、例外を出さずに捨てる
         if not console.quiet:
             return True
-    with contextlib.suppress(OSError, ValueError):
-        print(plain, file=sys.stderr, flush=True)
+    # 表示中の rich は sys.stderr を同じ Console に差し替えるので、元の標準エラー出力に書く。
+    # 標準エラー出力が無い(None)ときに print すると、標準出力に書いてしまうので何もしない
+    stderr = sys.__stderr__
+    if stderr is not None:
+        with contextlib.suppress(OSError, ValueError):
+            print(plain, file=stderr, flush=True)
     return False
 
 
