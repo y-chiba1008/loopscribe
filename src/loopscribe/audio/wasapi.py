@@ -105,10 +105,7 @@ def list_output_devices() -> list[OutputDeviceInfo]:
     with pyaudio_mod.PyAudio() as pa:
         devices = _build_output_devices(pa, pyaudio_mod)
     if not devices:
-        raise DeviceNotFoundError(
-            "ループバック可能な出力デバイスが見つかりません。"
-            "`loopscribe devices` で一覧を確認してください。"
-        )
+        raise DeviceNotFoundError("ループバック可能な出力デバイスが見つかりません。")
     return devices
 
 
@@ -118,10 +115,7 @@ def resolve_device(
 ) -> OutputDeviceInfo:
     """`--device` の指定(番号または名前の一部)を解決する。None なら既定デバイス。"""
     if not devices:
-        raise DeviceNotFoundError(
-            "ループバック可能な出力デバイスが見つかりません。"
-            "`loopscribe devices` で一覧を確認してください。"
-        )
+        raise DeviceNotFoundError("ループバック可能な出力デバイスが見つかりません。")
 
     if selector is None or selector.strip() == "":
         for device in devices:
@@ -135,10 +129,7 @@ def resolve_device(
         index = int(text)
         matches = [d for d in devices if d.index == index or d.loopback_index == index]
         if not matches:
-            raise DeviceNotFoundError(
-                f"デバイス番号 {index} は見つかりません。"
-                "`loopscribe devices` で一覧を確認してください。"
-            )
+            raise DeviceNotFoundError(f"デバイス番号 {index} は見つかりません。")
         return matches[0]
 
     needle = text.casefold()
@@ -146,10 +137,7 @@ def resolve_device(
         d for d in devices if needle in d.name.casefold() or needle in d.loopback_name.casefold()
     ]
     if not matches:
-        raise DeviceNotFoundError(
-            f"名前に '{selector}' を含むデバイスが見つかりません。"
-            "`loopscribe devices` で一覧を確認してください。"
-        )
+        raise DeviceNotFoundError(f"名前に '{selector}' を含むデバイスが見つかりません。")
     if len(matches) > 1:
         listed = ", ".join(f"[{d.index}] {d.name}" for d in matches)
         raise DeviceNotFoundError(

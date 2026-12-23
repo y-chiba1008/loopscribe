@@ -72,6 +72,24 @@ def ensure_model(
         return download_model(model_name, revision=revision, cache_dir=cache_dir)
     except ValueError as exc:
         raise ModelUnavailableError(f"モデル '{model_name}' は無効です: {exc}") from exc
+    except OSError as exc:
+        # LocalEntryNotFoundError は OSError の一種なので、上で先に扱う
+        raise ModelUnavailableError(
+            f"モデル '{model_name}' のキャッシュを読めません: {exc}"
+        ) from exc
+
+
+def cache_reset_hint(model_dir: Path) -> str:
+    """モデルが壊れているときの、取り直し方の案内。
+
+    ファイルがあると取り直されないので、削除が必要。HFキャッシュの snapshots/ は blobs/ の実体を
+    参照するので、snapshots/ だけでなくモデルのフォルダごと削除する。
+    """
+    target = model_dir.parent.parent if model_dir.parent.name == "snapshots" else model_dir
+    return (
+        "モデルのファイルが壊れている可能性があります(メモリ不足など、他の原因の場合もあります)。"
+        f"壊れている場合は、次のフォルダを削除してから、もう一度実行すると取り直します: {target}"
+    )
 
 
 def _as_optional_str(path: str | Path | None) -> str | None:

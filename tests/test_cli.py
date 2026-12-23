@@ -17,7 +17,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from loopscribe.audio.wasapi import OutputDeviceInfo
+from loopscribe.audio.wasapi import OutputDeviceInfo, resolve_device
 from loopscribe.audio.wavfile import WavFileSource
 from loopscribe.cli import _handle_sigint, app, run_file_transcription
 from loopscribe.config import read_raw
@@ -902,3 +902,173 @@ def test_handle_sigint_shows_cursor_before_force_exit(monkeypatch: pytest.Monkey
     ((code, output),) = exits
     assert code == 130
     assert output.rfind("\x1b[?25h") > output.rfind("\x1b[?25l")
+
+
+# --- 起動時の失敗(Issue #51) ---
+
+
+def _assert_startup_error(result, *messages: str) -> None:
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "エラー" in result.stdout
+    # rich の折り返しに左右されないように、改行を除いて調べる
+    flat = result.stdout.replace("\n", "")
+    for message in messages:
+        assert message in flat
+
+
+class _BrokenModelSpec(_FakeSpec):
+    def load(self, model_path: Path) -> FakeTranscriber:
+        raise RuntimeError("File model.bin is incomplete")
+
+
+@pytest.mark.parametrize("command", ["start", "transcribe"])
+def test_model_load_failure_shows_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0)
+    closed: list[bool] = []
+    original_close = WavFileSource.close
+    monkeypatch.setattr(
+        WavFileSource, "close", lambda self: (closed.append(True), original_close(self))
+    )
+    if command == "start":
+        _patch_start(monkeypatch, _BrokenModelSpec())
+        args = ["start"]
+    else:
+        _patch_transcribe(monkeypatch, _BrokenModelSpec())
+        args = ["transcribe", str(wav)]
+
+    out_dir = tmp_path / "out"
+    result = runner.invoke(app, [*args, "-o", str(out_dir)])
+
+    _assert_startup_error(result, "読み込めません", "model.bin is incomplete", "削除してから")
+    assert not out_dir.exists()
+    if command == "transcribe":
+        assert closed
+
+
+@pytest.mark.parametrize("command", ["start", "transcribe", "record"])
+@pytest.mark.parametrize("case", ["long_name", "parent_is_file"])
+def test_unwritable_output_fails_before_loading_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, case: str
+) -> None:
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0)
+    if command == "record":
+        opened = _patch_record(monkeypatch)
+        args = ["record"]
+    elif command == "start":
+        opened = _patch_start(monkeypatch, _FakeSpec(on_ensure=lambda: pytest.fail("読み込んだ")))
+        args = ["start"]
+    else:
+        opened = []
+        _patch_transcribe(monkeypatch, _FakeSpec(on_ensure=lambda: pytest.fail("読み込んだ")))
+        args = ["transcribe", str(wav)]
+    if case == "long_name":
+        args += ["-o", str(tmp_path), "-n", "a" * 300]
+    else:
+        (tmp_path / "file").write_text("", encoding="utf-8")
+        args += ["-o", str(tmp_path / "file" / "sub")]
+
+    result = runner.invoke(app, args)
+
+    _assert_startup_error(result, "出力先に書き込めません")
+    assert opened == []
+
+
+@pytest.mark.parametrize("command", ["start", "transcribe"])
+def test_txt_creation_failure_after_loading_model_shows_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0)
+
+    def _fail(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("loopscribe.cli.TxtSink", _fail)
+    if command == "start":
+        _patch_start(monkeypatch, _FakeSpec())
+        args = ["start"]
+    else:
+        _patch_transcribe(monkeypatch)
+        args = ["transcribe", str(wav)]
+
+    result = runner.invoke(app, [*args, "-o", str(tmp_path)])
+
+    _assert_startup_error(result, "出力先に書き込めません", "denied")
+
+
+def test_transcribe_broken_chunk_wav_shows_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_transcribe(monkeypatch)
+    wav = tmp_path / "broken.wav"
+    # RIFF の長さを超えるチャンクがあると、wave は RuntimeError を出す
+    wav.write_bytes(b"RIFF\x14\0\0\0WAVELIST\x88\x13\0\0" + b"x" * 8)
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    _assert_startup_error(result, "wav を読み込めません", "壊れています")
+
+
+def test_device_not_found_shows_hint_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    def _open(device: str | None) -> None:
+        resolve_device(device, [_fake_device()])
+
+    monkeypatch.setattr(
+        "loopscribe.cli._load_wasapi", lambda: SimpleNamespace(open_loopback_source=_open)
+    )
+
+    result = runner.invoke(app, ["record", "--device", "999", "-o", str(tmp_path)])
+
+    _assert_startup_error(result, "999")
+    assert result.stdout.count("loopscribe devices") == 1
+
+
+def test_output_dir_without_write_permission_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    out_dir.chmod(0o555)
+    if os.access(out_dir, os.W_OK):
+        pytest.skip("書き込みを禁止できない環境")
+    _patch_transcribe(monkeypatch)
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(out_dir)])
+
+    _assert_startup_error(result, "出力先に書き込めません")
+
+
+def test_transcribe_unreadable_input_shows_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_transcribe(monkeypatch)
+
+    result = runner.invoke(app, ["transcribe", str(tmp_path / ("a" * 300)), "-o", str(tmp_path)])
+
+    _assert_startup_error(result, "wav を読み込めません")
+
+
+def test_model_load_memory_error_does_not_suggest_deleting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class _NoMemorySpec(_FakeSpec):
+        def load(self, model_path: Path) -> FakeTranscriber:
+            raise MemoryError
+
+    wav = tmp_path / "in.wav"
+    _write_wav(wav, seconds=1.0)
+    _patch_transcribe(monkeypatch, _NoMemorySpec())
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    _assert_startup_error(result, "メモリが足りない")
+    assert "削除" not in result.stdout
