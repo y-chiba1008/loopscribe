@@ -303,7 +303,7 @@ class TranscriptionPipeline:
                     chunk_seconds=self._chunk_seconds,
                     overlap_seconds=self._overlap_seconds,
                 )
-                held = self._process_chunk(span)
+                held = self._process_chunk(span, held)
                 index += 1
                 continue
             if self._buffer.closed:
@@ -317,7 +317,7 @@ class TranscriptionPipeline:
                 chunk_seconds=self._chunk_seconds,
                 overlap_seconds=self._overlap_seconds,
             )
-            held = self._process_chunk(span)
+            held = self._process_chunk(span, held)
             index += 1
 
         if self._interrupted():
@@ -335,7 +335,7 @@ class TranscriptionPipeline:
         if tail is None:
             self._write_segments(held)
         else:
-            self._process_chunk(tail, is_last=True)
+            self._process_chunk(tail, held, is_last=True)
 
         with self._lock:
             self._progress.processed_seconds = min(
@@ -354,7 +354,8 @@ class TranscriptionPipeline:
             overlap_seconds=self._overlap_seconds,
         )
 
-    def _transcribe_span(self, span: ChunkSpan) -> list[Segment]:
+    def _transcribe_span(self, span: ChunkSpan) -> list[Segment] | None:
+        """区間を推論する。推論に失敗したら、警告を出して None を返す。"""
         start = round(span.start * self._sample_rate)
         end = round(span.end * self._sample_rate)
         self._mark_consumed(end)
@@ -370,16 +371,26 @@ class TranscriptionPipeline:
                 f"チャンク {span.index} ({span.start:.1f}-{span.end:.1f}秒) の"
                 f"推論に失敗したためスキップします: {exc}"
             )
-            return []
+            return None
 
-    def _process_chunk(self, span: ChunkSpan, *, is_last: bool = False) -> list[AbsoluteSegment]:
+    def _process_chunk(
+        self,
+        span: ChunkSpan,
+        held: list[AbsoluteSegment],
+        *,
+        is_last: bool = False,
+    ) -> list[AbsoluteSegment]:
         """チャンクを推論し、確定した本文を出力する。
 
         担当範囲の上限より前の本文は、次のチャンクの有無によらず確定するので、すぐに出力する。
         上限以降の本文は、次のチャンクがなければ出力するものとして返す。
         推論が終わった時点で最終チャンクと分かれば、上限を外してまとめて出力する(空を返す)。
+        推論に失敗した場合は、代わりがないので、直前のチャンクの保持分 `held` を出力する。
         """
         segments = self._transcribe_span(span)
+        if segments is None:
+            self._write_segments(held)
+            segments = []
         is_last = is_last or self._is_last_chunk(span.index)
         bounds = ownership_bounds(
             span.index,

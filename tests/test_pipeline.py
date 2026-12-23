@@ -482,6 +482,26 @@ def test_pipeline_holds_only_words_after_upper_bound_until_stop() -> None:
     assert [s.start for s in sink.segments] == pytest.approx([2.8, 3.6])
 
 
+@pytest.mark.parametrize("n_blocks", [50, 70])
+def test_pipeline_outputs_held_words_when_next_chunk_fails(n_blocks: int) -> None:
+    """次のチャンク(5秒は端数、7秒は通常)の推論に失敗したら、保持していた語を出力する。"""
+    sink = _ListSink()
+    pipeline = TranscriptionPipeline(
+        _CountingSource(n_blocks),
+        FakeTranscriber([[_crossing_segment()]], error_on_call=1),
+        sink,
+        stop_event=threading.Event(),
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        wait_timeout=0.05,
+        ui_refresh_seconds=0.05,
+        on_warning=lambda _message: None,
+    )
+    assert pipeline.run() == 0
+    assert sink.texts == ["あい", "うえ"]
+
+
 def test_pipeline_known_last_chunk_is_not_split() -> None:
     """推論が終わる前に録音が終わっていれば、最終チャンクの行は上限で分けない。"""
     sink = _ListSink()
