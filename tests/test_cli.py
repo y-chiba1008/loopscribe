@@ -222,6 +222,18 @@ def test_start_rejects_path_in_output_name_before_opening_device(
     assert opened == []
 
 
+@pytest.mark.parametrize("command", ["start", "record"])
+def test_rejects_windows_invalid_output_name_before_opening_device(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    opened = _patch_start(monkeypatch, _FakeSpec())
+    result = runner.invoke(app, [command, "-o", str(tmp_path), "-n", "D:memo"])
+    assert result.exit_code == 1
+    assert "エラー" in result.stdout
+    assert opened == []
+    assert list(tmp_path.iterdir()) == []
+
+
 class _EmptySource:
     sample_rate = 16_000
     channels = 1
@@ -530,6 +542,18 @@ def test_transcribe_rejects_path_in_output_name_before_loading_model(
     result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path), "-n", "a/b"])
     assert result.exit_code == 1
     assert "エラー" in result.stdout
+    assert loaded == []
+
+
+def test_transcribe_rejects_reserved_output_name_before_loading_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=1.0)
+    loaded = _patch_transcribe(monkeypatch)
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path), "-n", "CON"])
+    assert result.exit_code == 1
+    assert "予約デバイス名" in result.stdout
     assert loaded == []
 
 

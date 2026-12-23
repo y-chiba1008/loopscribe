@@ -17,6 +17,13 @@ from loopscribe.constants import OUTPUT_ENCODING, OUTPUT_NAME_STRIP_SUFFIXES
 from loopscribe.errors import InvalidOutputNameError
 
 _PATH_SEPARATORS = ("/", "\\")
+# Windows のファイル名に使えない文字(区切り文字と制御文字は、別に調べる)
+_FORBIDDEN_CHARS = '<>:"|?*'
+# Windows の予約デバイス名。拡張子を付けても、デバイスとして扱われることがある
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{device}{number}" for device in ("COM", "LPT") for number in "123456789¹²³"}
+)
 
 # 出力の失敗として扱う例外。rich の Console は、出力先のパイプが閉じると SystemExit を出す
 OUTPUT_ERRORS = (Exception, SystemExit)
@@ -55,12 +62,23 @@ def normalize_output_name(
     """`-n/--output-name` の値を、拡張子なしの名前にする。
 
     末尾の拡張子(`strip_suffixes`。大文字小文字は区別しない)は1つだけ取り除く。
-    パスの区切り文字を含む名前と、空の名前は `InvalidOutputNameError`。
+    次の名前は `InvalidOutputNameError`。出力先の OS によらず、Windows の規則で調べる。
+
+    - パスの区切り文字、`< > : " | ? *`、制御文字を含む名前
+    - 空の名前(拡張子を取り除いた後。以下も同じ)
+    - 末尾が空白かピリオドの名前
+    - 予約デバイス名(`CON`、`NUL` など。`CON.log` のように、後ろに拡張子が付く形を含む)
     """
     if any(sep in name for sep in _PATH_SEPARATORS):
         raise InvalidOutputNameError(
             f"出力名にパスの区切り文字は使えません(保存先は -o で指定してください): {name}"
         )
+    # 制御文字はそのまま表示すると端末の表示が乱れるので、エスケープして出す
+    if any(char < " " for char in name):
+        raise InvalidOutputNameError(f"出力名に制御文字は使えません: {name!r}")
+    forbidden = [char for char in _FORBIDDEN_CHARS if char in name]
+    if forbidden:
+        raise InvalidOutputNameError(f"出力名に {' '.join(forbidden)} は使えません: {name}")
     stem = name
     lower = name.lower()
     for suffix in strip_suffixes:
@@ -69,6 +87,10 @@ def normalize_output_name(
             break
     if not stem.strip():
         raise InvalidOutputNameError(f"出力名が空です: {name!r}")
+    if stem.endswith((" ", ".")):
+        raise InvalidOutputNameError(f"出力名の末尾に空白とピリオドは使えません: {name!r}")
+    if stem.partition(".")[0].rstrip(" ").upper() in _RESERVED_NAMES:
+        raise InvalidOutputNameError(f"出力名に Windows の予約デバイス名は使えません: {name}")
     return stem
 
 
