@@ -69,13 +69,13 @@ def normalize_output_name(
     - 末尾が空白かピリオドの名前
     - 予約デバイス名(`CON`、`NUL` など。`CON.log` のように、後ろに拡張子が付く形を含む)
     """
+    # 制御文字はそのまま表示すると端末の表示が乱れるので、エスケープして出す
+    if any(char < " " for char in name):
+        raise InvalidOutputNameError(f"出力名に制御文字は使えません: {name!r}")
     if any(sep in name for sep in _PATH_SEPARATORS):
         raise InvalidOutputNameError(
             f"出力名にパスの区切り文字は使えません(保存先は -o で指定してください): {name}"
         )
-    # 制御文字はそのまま表示すると端末の表示が乱れるので、エスケープして出す
-    if any(char < " " for char in name):
-        raise InvalidOutputNameError(f"出力名に制御文字は使えません: {name!r}")
     forbidden = [char for char in _FORBIDDEN_CHARS if char in name]
     if forbidden:
         raise InvalidOutputNameError(f"出力名に {' '.join(forbidden)} は使えません: {name}")

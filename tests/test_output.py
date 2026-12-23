@@ -61,7 +61,7 @@ def test_normalize_output_name_rejects_forbidden_chars(name: str) -> None:
         normalize_output_name(name)
 
 
-@pytest.mark.parametrize("name", ["a\x00b", "a\tb", "meeting\n", "a\x1fb"])
+@pytest.mark.parametrize("name", ["a\x00b", "a\tb", "meeting\n", "a\x1fb", "x/\x1b[2J", "a:\x1b"])
 def test_normalize_output_name_rejects_control_chars(name: str) -> None:
     with pytest.raises(InvalidOutputNameError, match="制御文字") as excinfo:
         normalize_output_name(name)
