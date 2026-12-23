@@ -159,3 +159,52 @@ def test_write_item_does_not_overwrite_broken_file(tmp_path: Path) -> None:
         write_item(path, DEFAULT_MODEL_KEY, "kotoba")
     assert path.read_text(encoding="utf-8") == "this is = not [valid\n"
     assert not path.with_name("config.toml.tmp").exists()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'default-model = "kotoba"\n'.encode("utf-16"),
+        '# 既定のモデル\ndefault-model = "kotoba"\n'.encode("cp932"),
+    ],
+    ids=["utf-16", "cp932"],
+)
+def test_non_utf8_file_is_warned_and_not_overwritten(tmp_path: Path, content: bytes) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(content)
+
+    settings = load_settings(path)
+    assert len(settings.warnings) == 1
+    assert "UTF-8 ではありません" in settings.warnings[0]
+    assert settings.value_of(DEFAULT_MODEL_KEY) == DEFAULT_MODEL
+
+    with pytest.raises(ConfigError):
+        write_item(path, DEFAULT_MODEL_KEY, "small")
+    assert path.read_bytes() == content
+
+
+def test_write_item_reports_mkdir_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fail_mkdir(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "mkdir", fail_mkdir)
+    with pytest.raises(ConfigError, match="書けません"):
+        write_item(tmp_path / "sub" / "config.toml", DEFAULT_MODEL_KEY, "kotoba")
+
+
+@pytest.mark.parametrize("target_exists", [True, False], ids=["existing", "dangling"])
+def test_write_item_updates_symlink_target(tmp_path: Path, target_exists: bool) -> None:
+    target = tmp_path / "dotfiles" / "config.toml"
+    if target_exists:
+        target.parent.mkdir()
+        target.write_text('default-model = "small"\n', encoding="utf-8")
+    link = tmp_path / "config.toml"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("シンボリックリンクを作れない環境")
+
+    write_item(link, DEFAULT_MODEL_KEY, "kotoba")
+
+    assert link.is_symlink()
+    assert read_raw(target) == {DEFAULT_MODEL_KEY: "kotoba"}

@@ -94,6 +94,10 @@ def read_raw(path: Path) -> dict[str, object]:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError as exc:
+        raise ConfigError(
+            f"設定ファイルが UTF-8 ではありません(UTF-8 で保存し直してください): {path}: {exc}"
+        ) from exc
     except OSError as exc:
         raise ConfigError(f"設定ファイルを読めません: {path}: {exc}") from exc
     try:
@@ -141,7 +145,8 @@ def write_item(path: Path, key: str, value: str | None) -> None:
     """項目を設定する。`value` が None なら項目を消して既定に戻す。他の項目はそのまま残す。
 
     項目名や値が不正なとき、またはファイルが壊れているときは ConfigError を出し、
-    ファイルには触らない。
+    ファイルには触らない。書き込みに失敗したときも ConfigError。
+    `path` がシンボリックリンクなら、リンクは残してリンク先の実体を更新する。
     """
     check_key(key)
     raw = read_raw(path)
@@ -150,11 +155,13 @@ def write_item(path: Path, key: str, value: str | None) -> None:
     else:
         raw[key] = validate_value(key, value)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # 途中で失敗しても元のファイルが壊れないように、一時ファイルに書いてから置き換える
-    tmp_path = path.with_name(path.name + ".tmp")
     try:
+        # リンクそのものを置き換えないように、実体のパスに対して書く
+        target = path.resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # 途中で失敗しても元のファイルが壊れないように、一時ファイルに書いてから置き換える
+        tmp_path = target.with_name(target.name + ".tmp")
         tmp_path.write_text(tomli_w.dumps(raw), encoding=OUTPUT_ENCODING)
-        os.replace(tmp_path, path)
+        os.replace(tmp_path, target)
     except OSError as exc:
         raise ConfigError(f"設定ファイルを書けません: {path}: {exc}") from exc
