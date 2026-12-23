@@ -59,6 +59,9 @@ from huggingface_hub import get_token, login
 
 DATASET_ID = "reazon-research/reazonspeech"
 DATASET_URL = "https://huggingface.co/datasets/reazon-research/reazonspeech"
+# trust_remote_code で配布元の読み込みスクリプトを実行するので、中身を確認したコミットに固定する。
+# 変えるときは、そのコミットのスクリプトを読んで確認する(Issue #59)
+DATASET_REVISION = "0df78f991f6afa051aacb7c63e3fe2b496c13c2c"
 CONFIG = "tiny"
 SAMPLE_RATE = 16_000
 DEFAULT_SECONDS = 120.0
@@ -221,6 +224,7 @@ def collect(
         CONFIG,
         split="train",
         streaming=True,
+        revision=DATASET_REVISION,
         trust_remote_code=True,
     )
     dataset = dataset.cast_column("audio", Audio(decode=False))

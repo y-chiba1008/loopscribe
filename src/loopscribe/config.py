@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
 import sys
 import tomllib
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -94,6 +97,10 @@ def read_raw(path: Path) -> dict[str, object]:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError as exc:
+        raise ConfigError(
+            f"設定ファイルが UTF-8 ではありません(UTF-8 で保存し直してください): {path}: {exc}"
+        ) from exc
     except OSError as exc:
         raise ConfigError(f"設定ファイルを読めません: {path}: {exc}") from exc
     try:
@@ -141,7 +148,8 @@ def write_item(path: Path, key: str, value: str | None) -> None:
     """項目を設定する。`value` が None なら項目を消して既定に戻す。他の項目はそのまま残す。
 
     項目名や値が不正なとき、またはファイルが壊れているときは ConfigError を出し、
-    ファイルには触らない。
+    ファイルには触らない。書き込みに失敗したときも ConfigError。
+    `path` がシンボリックリンクなら、リンクは残してリンク先の実体を更新する。
     """
     check_key(key)
     raw = read_raw(path)
@@ -150,11 +158,30 @@ def write_item(path: Path, key: str, value: str | None) -> None:
     else:
         raw[key] = validate_value(key, value)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # 途中で失敗しても元のファイルが壊れないように、一時ファイルに書いてから置き換える
-    tmp_path = path.with_name(path.name + ".tmp")
     try:
-        tmp_path.write_text(tomli_w.dumps(raw), encoding=OUTPUT_ENCODING)
-        os.replace(tmp_path, path)
+        # リンクそのものを置き換えないように、実体のパスに対して書く
+        _replace_file(path.resolve(), tomli_w.dumps(raw))
     except OSError as exc:
         raise ConfigError(f"設定ファイルを書けません: {path}: {exc}") from exc
+
+
+def _replace_file(target: Path, text: str) -> None:
+    """`target` の内容を `text` に置き換える。
+
+    途中で失敗しても元のファイルが壊れないように、一時ファイルに書いてから置き換える。
+    既存のファイルを上書きしないように、一時ファイルの名前は毎回変える。
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp_path.open("x", encoding=OUTPUT_ENCODING) as file:
+            file.write(text)
+        # 元のパーミッションを引き継ぐ。Windows では読み取り専用の属性しか扱えず、
+        # 引き継ぐと失敗時に一時ファイルを消せなくなるので行わない
+        if sys.platform != "win32" and target.exists():
+            tmp_path.chmod(stat.S_IMODE(target.stat().st_mode))
+        os.replace(tmp_path, target)
+    finally:
+        # 置き換えに成功していれば、一時ファイルは残っていない
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
