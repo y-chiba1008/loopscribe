@@ -3,11 +3,7 @@
 Windowsで再生中の音声(システム音声)を、**ローカルで日本語に文字起こし**するCLIツールです。
 GPU不要・従量課金なし。音声は外部に送信されません(通信はモデルのダウンロード時のみ)。
 
-> **現在の状態: 設計済み・未実装。**
-> 要件と設計は [`docs/requirements-and-design.md`](docs/requirements-and-design.md) にまとまっています。
-> 実装を始める前に、まず「モデル検証」(下記)を行ってください。
-
-## 特徴(予定)
+## 特徴
 
 - WASAPIループバックで、再生中の音声をそのまま取得(Windowsのみ)
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) + Whisper `small` で日本語を文字起こし(CPU / int8)。
@@ -25,16 +21,16 @@ GPU不要・従量課金なし。音声は外部に送信されません(通信�
 | Python | 3.13以降 |
 | 想定PC | Core i5-8350U 相当(4コア8スレッド)、RAM 8GB、GPUなし |
 
-## インストール(実装後)
+## インストール
 
 ```powershell
 # Windows側で実行
-uv tool install git+https://github.com/<account>/loopscribe
+uv tool install git+https://github.com/y-chiba1008/loopscribe
 loopscribe download-model   # 省略可。未取得なら start 時に自動で取得される
 loopscribe download-model --model kotoba   # kotoba-whisper を使う場合(約1.5GB)
 ```
 
-## 使い方(予定)
+## 使い方
 
 ```powershell
 loopscribe devices                       # ループバック対象の出力デバイス一覧
@@ -68,7 +64,7 @@ Ctrl+C を1回押すと、処理中のチャンクを終えてそこまでを出
 `--model` の既定は、設定ファイルの `default-model` で変えられます(優先順位は `--model` > 設定ファイル > `small`)。
 設定ファイルの場所は、Windows では `%APPDATA%\loopscribe\config.toml`、それ以外では `$XDG_CONFIG_HOME/loopscribe/config.toml` です(環境変数 `LOOPSCRIBE_CONFIG` で変えられます)。`loopscribe config` で更新すると、手で書いたコメントは消えます。
 
-- Ctrl+C を1回押すと録音を止め、未処理の音声を最後まで処理してから終了します。
+- `start` は、Ctrl+C を1回押すと録音を止め、未処理の音声を最後まで処理してから終了します。
   もう一度押すと、その場で中断します。
 - 出力例:
 
@@ -92,26 +88,34 @@ uv run ruff check . && uv run ruff format --check .
 
 - コア部分(チャンク処理・文字起こし・出力・CLI)は、サンプルwavを入力にしてWSLで開発・テストできます。
 - ループバック取得は、Windows実機で確認が必要です。GitHubにpushし、Windows側で
-  `uv tool install --reinstall git+https://github.com/<account>/loopscribe` を実行して確認します。
+  `uv tool install --reinstall git+https://github.com/y-chiba1008/loopscribe` を実行して確認します。
 - リポジトリは WSL側(`~/`配下)に置いてください。`/mnt/c` 配下はファイルI/Oが遅く、仮想環境も壊れやすいです。
 - WSL2のメモリ上限(既定は物理メモリの約半分)が足りない場合は、`%UserProfile%\.wslconfig` で調整します。
 
-## モデル検証(最初のタスク)
+## モデル検証
 
-採用するモデルを決める前に、サンプル音声で処理速度(RTF)・メモリ・精度(CER)を測ります。
+モデルを追加するときや、推論パラメータを見直すときは、サンプル音声で処理速度(RTF)・メモリ・精度(CER)を測ります。
 `scripts/bench_models.py` は、アプリ本体と同じ条件(30秒チャンク + 3秒の重なり)で処理します。
 
 ```bash
 # サンプルを作る(ReazonSpeech。出力は scripts/data/ で、Git には含めない)
 uv run scripts/prepare_bench_audio.py
 
-# 段階1: モデルだけを比較(既定: kotoba-whisper と small)
-uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt
+# kotoba を測る前に、モデルを取得して設定を修正する(修正しないと推論中に異常終了する)
+uv run loopscribe download-model --model kotoba
 
-# 段階2: 有力なモデルに絞って、beam_size・スレッド数・VADを振る
+# 段階1: モデルごとに、本番と同じ推論方法で測る
+uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt \
+    --models small
 uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt \
     --models kotoba-tech/kotoba-whisper-v2.0-faster \
-    --beam-sizes 1 5 --threads 4 8 --vad on off --json result.json
+    --batch-sizes 1 --whisper-chunk-length 15 --batched-timestamps
+
+# 段階2: 有力なモデルに絞り、段階1のコマンドに条件を足して振る(例: kotoba の beam_size とスレッド数)
+uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt \
+    --models kotoba-tech/kotoba-whisper-v2.0-faster \
+    --batch-sizes 1 --whisper-chunk-length 15 --batched-timestamps \
+    --beam-sizes 1 5 --threads 4 8 --json result.json
 ```
 
 - サンプルは、ReazonSpeech の先頭から作った 1〜3分程度・16bit PCM の wav です。

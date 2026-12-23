@@ -1,7 +1,7 @@
 # loopscribe 要件・設計資料(実装担当への引継ぎ)
 
 - 作成日: 2026-11-02
-- 状態: 要件確定・設計済み・**未実装**(モデル検証も未実施)
+- 状態: 実装済み(モデル検証も完了。経緯は§13の決定ログ)
 - 対象読者: 実装を担当するコーディングエージェント/開発者
 - 関連: `README.md`、`AGENTS.md`、`scripts/bench_models.py`、`pyproject.toml`
 
@@ -33,7 +33,7 @@ PCで再生されている音声(システム音声)を、**ローカル(GPUな�
 - システム音声の取得、文字起こし、コンソールとtxtへの出力
 - 進捗のプログレスバー表示
 - モデルのダウンロード用サブコマンド、デバイス一覧サブコマンド
-- Ctrl+Cでの停止(バックログの処理を完了してから終了)
+- Ctrl+Cでの停止(`start` はバックログの処理を完了してから終了。`record` は§6.9、`transcribe` は§6.10)
 - システム音声の録音だけを行うサブコマンド(`record`。wavに保存する。Issue #36)
 - wavファイルの文字起こし(`transcribe`。16bit PCM の wav だけ。Issue #35)
 - 設定ファイルと、その表示・更新のサブコマンド(`config`。項目は `default-model` だけ。Issue #37)
@@ -58,7 +58,7 @@ PCで再生されている音声(システム音声)を、**ローカル(GPUな�
 | FR-05 | `--device` で対象の出力デバイスを指定できる(番号、または名前の一部)。既定は既定の出力デバイス |
 | FR-06 | `devices` サブコマンドで、対象にできる出力デバイスを一覧表示する |
 | FR-07 | `download-model` サブコマンドでモデルを事前取得できる(`--model` で対象を選ぶ)。`start` 時に未取得なら自動で取得する |
-| FR-08 | Ctrl+C 1回目で録音を停止し、未処理の音声を処理してから終了する。2回目で即時中断する |
+| FR-08 | `start` は、Ctrl+C 1回目で録音を停止し、未処理の音声を処理してから終了する。`record` は§6.9、`transcribe` は§6.10のとおり。どのコマンドも、2回目で即時中断する |
 | FR-09 | **文字起こしの遅れは無制限に許容する。未処理の音声は破棄しない**(メモリに保持する)。破棄マーカーは出さない |
 | FR-10 | `処理済み時間 / 録音時間` をプログレスバーでリアルタイムに表示する |
 | FR-11 | モデルに依存しない設定値(チャンク長など)は定数ファイル(`constants.py`)で定義する。CLIオプションにも設定ファイルの項目にもしない。設定ファイル(TOML)の項目は `default-model`(`--model` 未指定時のモデル)だけで、優先順位は CLIオプション > 設定ファイル > 組み込みの既定(Issue #37) |
@@ -161,21 +161,21 @@ AudioSource(差し替え可能) ──► convert ──► AudioBuffer ──�
 |---|---|
 | capture | `AudioSource` から読み、変換して `AudioBuffer` に追記する |
 | transcribe | `AudioBuffer` からチャンクを切り出し、`Transcriber` で処理し、Sinkへ出力する |
-| main | プログレスバーの更新と、シグナル待ち(`Event.wait(timeout)` を短い間隔で繰り返す) |
+| main | プログレスバーの更新と、シグナル待ち(`join(timeout=...)` を短い間隔で繰り返す) |
 
 captureスレッドは `capture.AudioCapture` で、`start` と `record`(§6.9)で共有する。
 
 推論はネイティブコードの呼び出しで、その間はPythonのシグナル処理が遅れる。
 メインスレッドで推論するとCtrl+Cが効くまでに時間がかかるため、**推論は必ず別スレッドで実行する**。
-Windowsでは `Event.wait()` をタイムアウトなしで呼ぶとシグナルで中断できない場合があるため、短いタイムアウトを繰り返す。
+Windowsでは `join()` などをタイムアウトなしで呼ぶとシグナルで中断できない場合があるため、短いタイムアウトを繰り返す。
 
-停止の流れ:
+停止の流れ(`start`。`record` は§6.9、`transcribe` は§6.10):
 
 1. Ctrl+C 1回目 → `stop_event` をセット → captureが終了(ストリームを閉じる)→ `AudioBuffer.close()` →
    transcribeが残りを処理(末尾の端数チャンクを含む)→ Sinkを閉じて終了。
 2. Ctrl+C 2回目 → Sinkをflush → `os._exit(130)`(推論スレッドをデーモンにしても、終了処理でハングする恐れがあるため)。
 
-### 6.3 モジュール構成(目標)
+### 6.3 モジュール構成
 
 `AGENTS.md` のディレクトリ構成を参照。主なインターフェース:
 
@@ -329,7 +329,7 @@ AudioSource ──► AudioCapture(convert)──► WavWriter(16kHz・モノラ
 
 モデルに依存しない値だけを置く。推論パラメータは §6.8 のとおり、モデルごとのファイルに置く。
 
-| 定数 | 暫定値 | 備考 |
+| 定数 | 値 | 備考 |
 |---|---|---|
 | `CPU_THREADS` | `max(1, (os.cpu_count() or 2) // 2)` | 物理コア数の目安(論理コア数の半分)。対象PCで4、開発機で6。物理コア数のほうが論理コア数より速い(決定ログ#17、#20) |
 | `LANGUAGE` | `"ja"` | |
@@ -350,14 +350,12 @@ AudioSource ──► AudioCapture(convert)──► WavWriter(16kHz・モノラ
 **ルール**: クラスや関数は、値を引数で受け取り、**引数の既定値として定数を使う**。
 定数をグローバルに直接参照すると、テストでチャンク長や上限を変えられない(数秒のwavで境界処理を試すために必要)。
 
-## 8. モデル検証(最初のタスク)
+## 8. モデル検証(実施済み)
 
 ### 8.1 目的
 
-CPU(i5-8350U / int8)で、kotoba-whisperが実用的な速度で動くかを確かめ、モデルと定数を確定する。
-
-**注意(私の理解に基づく仮説。実測で確認すること)**: kotoba-whisperはlarge-v3系の蒸留モデルで、デコーダーは軽量化されているが、
-エンコーダーはlarge-v3と同規模である。CPUではエンコーダーが支配的になりやすく、`small` より遅くなる可能性がある。
+CPU(i5-8350U / int8)で、kotoba-whisperが実用的な速度で動くかを確かめ、モデルと定数を確定するために行った。
+結果は決定ログ#17と#20。モデルを追加するときや、推論パラメータを見直すときは、§8.2の手順で測る。
 
 ### 8.2 手順
 
@@ -365,10 +363,14 @@ CPU(i5-8350U / int8)で、kotoba-whisperが実用的な速度で動くかを確�
    16bit PCM wav と正解テキストを `scripts/data/` に作る。生成物は gitignore し、リポジトリに含めない。
    事前にブラウザで [利用条件へ同意](https://huggingface.co/datasets/reazon-research/reazonspeech) する。
    未ログインなら、スクリプトがブラウザログインを始める。同意そのものはスクリプトに組み込まない。
-2. 段階1: `uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt`
-   (既定のkotoba-whisperと`small`を比較)。
-3. 段階2: 有力なモデルに絞り、`--beam-sizes 1 5 --threads 4 8 --vad on off` で条件を振る。
-4. 結果(RTF・メモリ・CER)から、モデルと推論パラメータ(スレッド数、`beam_size` など)を決め、決定ログに追記する。
+2. kotoba-whisper を測る場合は、先に `uv run loopscribe download-model --model kotoba` を実行する。
+   ベンチスクリプトは `alignment_heads` を修正しないので、未修正のモデルでは推論中に異常終了する(§6.8)。
+3. 段階1: `uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt --models <モデル>`
+   を、モデルごとに実行して比べる。本番と同じ推論方法(§6.8)で測るため、kotoba-whisper には
+   `--batch-sizes 1 --whisper-chunk-length 15 --batched-timestamps` を付ける(`small` には付けない)。
+4. 段階2: 有力なモデルに絞り、段階1のコマンドに `--beam-sizes 1 5 --threads 4 8` などを足して条件を振る。
+   `--vad off` を試せるのは `small` だけ(kotoba-whisper の推論方法はVADが前提)。
+5. 結果(RTF・メモリ・CER)から、モデルと推論パラメータ(スレッド数、`beam_size` など)を決め、決定ログに追記する。
 
 ### 8.3 判断基準
 
@@ -420,7 +422,7 @@ RTF>1のモデルを選ぶ場合は、想定する録音時間と、終了後に
 ### 開発と配布のフロー
 
 1. WSL2(リポジトリは `~/` 配下)でコア部分を開発・テストする。`/mnt/c` 配下には置かない。
-2. GitHubにpushし、Windows側で `uv tool install --reinstall git+https://github.com/<account>/loopscribe` を実行して実機で確認する。
+2. GitHubにpushし、Windows側で `uv tool install --reinstall git+https://github.com/y-chiba1008/loopscribe` を実行して実機で確認する。
 3. モデルのキャッシュ(Hugging Face)はWSLとWindowsで別になる。ディスクの空きに注意する。
 4. 開発中にWSLでパイプライン全体を手動で試すには、`loopscribe transcribe` でwavを流す(開発用スクリプト `scripts/run_wav.py` は、`transcribe` の実装で削除した。Issue #35)。
 
