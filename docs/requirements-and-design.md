@@ -270,6 +270,8 @@ Windowsでは `join()` などをタイムアウトなしで呼ぶとシグナル
   現在の重みの構成を前提にしているため。取得する時期によらず、同じモデルになる。
 - 配布元の改善を取り込むには、新しいコミットで推論と語ごとの時刻を検証して、`REVISION` を更新する。
 - `revision` を渡すには、faster-whisper 1.2.0 以降が必要。`small` は固定しない。
+- `scripts/bench_models.py` は単体で動かすので、`REPO_ID` / `REVISION` / `ALIGNMENT_HEADS` の写しを持ち、
+  同じコミットを取得して同じ修正をする。値を変えるときは両方を直す(一致はテストで確認する)。
 
 **kotoba-whisper の設定の修正(`alignment_heads`)**
 
@@ -363,14 +365,13 @@ CPU(i5-8350U / int8)で、kotoba-whisperが実用的な速度で動くかを確�
    16bit PCM wav と正解テキストを `scripts/data/` に作る。生成物は gitignore し、リポジトリに含めない。
    事前にブラウザで [利用条件へ同意](https://huggingface.co/datasets/reazon-research/reazonspeech) する。
    未ログインなら、スクリプトがブラウザログインを始める。同意そのものはスクリプトに組み込まない。
-2. kotoba-whisper を測る場合は、先に `uv run loopscribe download-model --model kotoba` を実行する。
-   ベンチスクリプトは `alignment_heads` を修正しないので、未修正のモデルでは推論中に異常終了する(§6.8)。
-3. 段階1: `uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt --models <モデル>`
-   を、モデルごとに実行して比べる。本番と同じ推論方法(§6.8)で測るため、kotoba-whisper には
-   `--batch-sizes 1 --whisper-chunk-length 15 --batched-timestamps` を付ける(`small` には付けない)。
-4. 段階2: 有力なモデルに絞り、段階1のコマンドに `--beam-sizes 1 5 --threads 4 8` などを足して条件を振る。
-   `--vad off` を試せるのは `small` だけ(kotoba-whisper の推論方法はVADが前提)。
-5. 結果(RTF・メモリ・CER)から、モデルと推論パラメータ(スレッド数、`beam_size` など)を決め、決定ログに追記する。
+2. 段階1: `uv run scripts/bench_models.py scripts/data/sample.wav --reference scripts/data/sample.txt --models <モデル>`
+   を、モデルごとに実行して比べる。`--threads` / `--batch-sizes` / `--whisper-chunk-length` / `--batched-timestamps` を
+   指定しなければ、本番と同じ推論方法(§6.8)とスレッド数になる。kotoba-whisper は、本体と同じコミットを取得し、
+   `alignment_heads` を修正してから読み込む。
+3. 段階2: 有力なモデルに絞り、段階1のコマンドに `--beam-sizes 1 5 --threads 4 8` などを足して条件を振る。
+   `--vad off` を試せるのは `small` だけ(kotoba-whisper の推論方法はVADが前提。指定するとエラーで終了する)。
+4. 結果(RTF・メモリ・CER)から、モデルと推論パラメータ(スレッド数、`beam_size` など)を決め、決定ログに追記する。
 
 ### 8.3 判断基準
 
@@ -482,3 +483,4 @@ RTF>1のモデルを選ぶ場合は、想定する録音時間と、終了後に
 | 23 | 外部から取得する kotoba-whisper のモデルと、ReazonSpeech のデータセットは、コミットを指定して固定する。faster-whisper の下限を 1.2.0 に上げる | ユーザー確認済み(Issue #59)。kotoba-whisper は、`alignment_heads` の上書きが現在のモデル構造を前提にしている。データセットは `trust_remote_code=True` で配布元の読み込みスクリプトを実行するので、中身を確認したコミットだけを使う。配布元の改善を取り込むには、検証してコードを更新する必要がある。データセットのスクリプトが外部サーバーから取得する音声と書き起こしは、固定の対象外 |
 | 24 | 本文の出力の書き込みに失敗したら、録音を停止して終了コード1にする。バックログは処理し、失敗していない出力先(コンソール・txt)には書き続ける(Issue #47) | `record` の書き込み失敗と同じく停止する。取得の失敗(#15)と同じくバックログを処理すると、txt が書けない場合はコンソールに、コンソールが使えない場合は txt に、録音済みの内容を残せる |
 | 25 | 配布が取り下げられた `av` 18.1.0 は、`uv.lock` を 18.1.1 に更新するだけにする。`pyproject.toml` と `scripts/bench_models.py` の指定からは除外しない | ユーザー確認済み(Issue #71)。取り下げられた版は、版を完全一致で指定しない限り、依存を新しく解決するときには選ばれない |
+| 26 | `scripts/bench_models.py` の既定は、本体に合わせる。kotoba-whisper は `BatchedInferencePipeline`(`batch_size=1`、15秒クリップ、時刻トークンあり)で、本体と同じコミットを取得し `alignment_heads` を修正して測る。スレッド数は論理コア数の半分にする | ユーザー確認済み(Issue #58)。引数を付けずに測った結果を、本番の見積もりに使えるようにする。スクリプトは単体で動かすので、本体の値は写しを持つ |
