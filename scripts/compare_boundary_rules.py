@@ -7,22 +7,30 @@
 本番のコードは変えない。
 
 規則:
-- start: セグメントの開始時刻で担当を決める(現行。設計資料§6.6)
+- word:  語ごとの開始時刻で担当を決め、語の無いセグメントは開始時刻で決める
+         (本番と同じ。設計資料§6.6、決定ログ#19。--word-timestamps が必要)
+- start: セグメントの開始時刻で担当を決める(旧方式)
 - mid:   セグメントの中央の時刻で担当を決める
 - fill:  start に加えて、前のチャンクの担当範囲で始まるために捨てたセグメントのうち、
          前のチャンクが採用したセグメントと時間が重ならないものを補う
-- word:  語ごとの開始時刻で担当を決める(--word-timestamps が必要)
+
+本番と同じく、既定では word_timestamps=True で推論する。
+--no-word-timestamps を指定したときは、word の規則は使えない。
+
+推論結果のキャッシュと認識結果のファイル名には、入力の wav の名前と内容のハッシュ、
+チャンクの条件を含める。
 
 使い方:
     uv run scripts/compare_boundary_rules.py scripts/data/long600.wav \\
         --overlaps 3 5 10 --out-dir scripts/data/issue12/rules
     uv run scripts/compare_boundary_rules.py scripts/data/long600.wav \\
-        --overlaps 3 --word-timestamps --rules start mid word --out-dir scripts/data/issue12/rules
+        --overlaps 3 --rules word start --out-dir scripts/data/issue12/rules
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -53,8 +61,11 @@ from loopscribe.models.small import (  # noqa: E402
     VAD_FILTER,
 )
 from loopscribe.output import AbsoluteSegment, format_line  # noqa: E402
+from loopscribe.pipeline import owned_part  # noqa: E402
+from loopscribe.transcriber import Segment  # noqa: E402
+from loopscribe.transcriber import Word as AppWord  # noqa: E402
 
-RULES = ("start", "mid", "fill", "word")
+RULES = ("word", "start", "mid", "fill")
 
 
 @dataclass(frozen=True)
@@ -201,16 +212,19 @@ def assign(
             if rule == "word":
                 if seg.words is None:
                     raise ValueError("word の規則には --word-timestamps が必要です")
-                words = [w for w in seg.words if bounds.lo <= r.span.start + w.start < bounds.hi]
-                text = "".join(w.word for w in words).strip()
-                if text:
-                    kept.append(
-                        AbsoluteSegment(
-                            start=r.span.start + words[0].start,
-                            end=r.span.start + words[-1].end,
-                            text=text,
-                        )
-                    )
+                # 本体と同じ関数を使う(語の無いセグメントは開始時刻で判定する)
+                part = owned_part(
+                    Segment(
+                        start=seg.start,
+                        end=seg.end,
+                        text=seg.text,
+                        words=tuple(AppWord(w.start, w.end, w.word) for w in seg.words),
+                    ),
+                    chunk_start=r.span.start,
+                    bounds=bounds,
+                )
+                if part is not None:
+                    kept.append(part)
                 continue
             absolute = AbsoluteSegment(
                 start=r.span.start + seg.start, end=r.span.start + seg.end, text=seg.text
@@ -232,6 +246,13 @@ def assign(
     return [seg for kept in kept_per_chunk for seg in kept]
 
 
+def input_key(wav: Path) -> str:
+    """ファイル名に使う、入力の識別子。同じ名前で中身の違う wav を区別する。"""
+    with wav.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    return f"{wav.stem}_{digest[:8]}"
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="境目での取りこぼしへの対処の候補を比べる")
     p.add_argument("wav", type=Path, help="prepare_bench_audio.py が書く wav")
@@ -239,11 +260,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--overlaps", nargs="+", type=float, default=[3.0, 5.0])
     p.add_argument("--chunk-seconds", type=float, default=CHUNK_SECONDS)
     p.add_argument("--min-tail-seconds", type=float, default=MIN_TAIL_SECONDS)
-    p.add_argument("--rules", nargs="+", choices=RULES, default=["start", "mid", "fill"])
+    p.add_argument(
+        "--rules",
+        nargs="+",
+        choices=RULES,
+        help="比べる規則。指定しなければ word(本番と同じ)を含むすべて。"
+        "--no-word-timestamps のときは word を除く",
+    )
     p.add_argument(
         "--word-timestamps",
-        action="store_true",
-        help="transcribe(word_timestamps=True) で推論する。word の規則に必要",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="transcribe(word_timestamps=True) で推論する(本番と同じ、既定)。word の規則に必要",
     )
     p.add_argument("--drop-threshold", type=float, default=0.5)
     p.add_argument(
@@ -254,6 +282,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--force", action="store_true", help="キャッシュがあっても推論し直す")
     args = p.parse_args(argv)
+    if args.rules is None:
+        args.rules = [rule for rule in RULES if args.word_timestamps or rule != "word"]
     if "word" in args.rules and not args.word_timestamps:
         p.error("word の規則には --word-timestamps が必要です")
     return args
@@ -268,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     ref_text = "".join(ref_lines)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     suffix = "_words" if args.word_timestamps else ""
+    key = input_key(args.wav)
 
     transcribe = None
     rows: list[tuple[str, float, float, float, float, float, int]] = []
@@ -278,7 +309,10 @@ def main(argv: list[str] | None = None) -> int:
             overlap_seconds=overlap,
             min_tail_seconds=args.min_tail_seconds,
         )
-        cache = args.out_dir / f"chunks_L{args.chunk_seconds:g}_O{overlap:g}{suffix}.json"
+        cache = args.out_dir / (
+            f"chunks_{key}_L{args.chunk_seconds:g}_O{overlap:g}"
+            f"_T{args.min_tail_seconds:g}{suffix}.json"
+        )
         if cache.is_file() and not args.force:
             results = load_cache(cache)
             print(f"[cache] {cache}")
@@ -295,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
         for rule in args.rules:
             kept = assign(results, rule, chunk_seconds=args.chunk_seconds, overlap_seconds=overlap)
             label = f"O{overlap:g}{suffix}_{rule}"
-            (args.out_dir / f"{label}.txt").write_text(
+            stem = f"{key}_L{args.chunk_seconds:g}_T{args.min_tail_seconds:g}_{label}"
+            (args.out_dir / f"{stem}.txt").write_text(
                 "".join(format_line(s.start, s.text) + "\n" for s in kept), encoding="utf-8"
             )
             ops = align(ref_text, normalize_for_cer("".join(s.text for s in kept)))
@@ -326,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"\n注: 落ちた発話 = 削除率 {args.drop_threshold:.0%} 以上の発話。"
         "RTF は推論時間の合計 / 音声の長さ(モデルの読み込みを除く)。"
-        f"\n規則ごとの認識結果: {args.out_dir}/O*_*.txt(eval_boundary.py の --hyp に渡せる)"
+        f"\n規則ごとの認識結果: {args.out_dir}/{key}_*.txt(eval_boundary.py の --hyp に渡せる)"
     )
     return 0
 

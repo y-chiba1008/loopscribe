@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import call, patch
 
 import pytest
@@ -85,3 +87,56 @@ def test_prepare_model_pins_revision_and_fixes_config(
 
 def test_prepare_model_keeps_other_model_names() -> None:
     assert bench_models.prepare_model("small") == "small"
+
+
+@pytest.mark.parametrize(
+    "option",
+    [["--runs", "0"], ["--runs", "-1"], ["--seconds", "0"], ["--seconds", "-5"]]
+    + [["--seconds", "nan"]],
+)
+def test_non_positive_values_are_rejected(option: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        bench_models.parse_args(["sample.wav", *option])
+
+
+def test_json_path_is_checked_before_measurement(tmp_path: Path) -> None:
+    file = tmp_path / "file"
+    file.write_text("", encoding="utf-8")
+    for path in (tmp_path, file / "result.json", file / "sub" / "result.json"):
+        with pytest.raises(SystemExit):
+            bench_models.parse_args(["sample.wav", "--json", str(path)])
+
+    bench_models.parse_args(["sample.wav", "--json", str(tmp_path / "new" / "result.json")])
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("audio_name", "other"),
+        ("seconds", 60.0),
+        ("compute_type", "float32"),
+        ("chunk_seconds", 20),
+        ("overlap_seconds", 5),
+        ("assign", "start"),
+    ],
+)
+def test_file_stem_differs_by_input_and_condition(field: str, value: Any) -> None:
+    base = bench_models.Result(
+        model="small",
+        cpu_threads=4,
+        beam_size=1,
+        vad=True,
+        load_sec=1.0,
+        audio_sec=1.0,
+        run_secs=[1.0],
+        rtf_mean=1.0,
+        rtf_min=1.0,
+        rtf_max=1.0,
+        peak_rss_mb=1.0,
+        cer=None,
+        verdict="",
+        text_head="",
+        audio_name="sample",
+    )
+
+    assert dataclasses.replace(base, **{field: value}).file_stem != base.file_stem

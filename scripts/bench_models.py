@@ -7,6 +7,8 @@
 #   # 1.2.1 は av.open(metadata_errors=...) を渡す。PyAV 19 で引数が削除され、
 #   # 修正は未リリース(master の PR #1495)なので 19 未満に固定する。
 #   "av>=11,<19",
+#   # prepare_model が直接 import する。0.25.0 未満には LocalEntryNotFoundError が無い
+#   "huggingface_hub>=0.25.0",
 #   "psutil>=6.0",
 # ]
 # ///
@@ -46,6 +48,7 @@ import argparse
 import gc
 import itertools
 import json
+import math
 import os
 import platform
 import sys
@@ -426,6 +429,11 @@ class Result:
     assign: str = "word"
     batch_size: int | None = None
     batched_timestamps: bool = False
+    audio_name: str = ""
+    seconds: float | None = None
+    compute_type: str = "int8"
+    chunk_seconds: int = 30
+    overlap_seconds: int = 3
     ref_chars: int | None = None
     hyp_chars: int | None = None
     substitutions: int | None = None
@@ -454,9 +462,12 @@ class Result:
         batch = "" if self.batch_size is None else f"_batch{self.batch_size}"
         if self.batched_timestamps:
             batch += "_ts"
+        seconds = "" if self.seconds is None else f"_sec{self.seconds:g}"
         return (
-            f"{model}_thr{self.cpu_threads}_beam{self.beam_size}"
+            f"{self.audio_name}{seconds}_{model}_{self.compute_type}"
+            f"_thr{self.cpu_threads}_beam{self.beam_size}"
             f"_vad{'on' if self.vad else 'off'}_wcl{wcl}{batch}"
+            f"_L{self.chunk_seconds}_O{self.overlap_seconds}_{self.assign}"
         )
 
 
@@ -517,8 +528,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="重複除去で担当を決める基準。word は語ごとの開始時刻(本番と同じ、既定)、"
         "start はセグメントの開始時刻(旧方式)",
     )
-    p.add_argument("--runs", type=int, default=3, help="条件ごとの計測回数(ウォームアップ除く)")
-    p.add_argument("--seconds", type=float, help="音声の先頭N秒だけを使う")
+    p.add_argument(
+        "--runs", type=parse_positive_int, default=3, help="条件ごとの計測回数(ウォームアップ除く)"
+    )
+    p.add_argument("--seconds", type=parse_positive_float, help="音声の先頭N秒だけを使う")
     p.add_argument("--reference", help="正解テキスト(UTF-8)。指定するとCERを計算する")
     p.add_argument(
         "--whisper-chunk-length",
@@ -543,7 +556,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="BatchedInferencePipeline で時刻トークンありにデコードする。"
         "指定しなければ kotoba-whisper はあり、ほかはなし",
     )
-    p.add_argument("--json", help="結果をJSONで保存するパス")
+    p.add_argument("--json", help="結果をJSONで保存するパス(親ディレクトリは無ければ作る)")
     p.add_argument("--show-text", action="store_true", help="認識結果の先頭を表示する")
     p.add_argument(
         "--show-diff",
@@ -559,6 +572,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.show_diff and not args.reference:
         p.error("--show-diff には --reference が必要です")
+    # 保存先の誤りは、全計測の後で失敗すると結果を失うので、先に止める
+    if args.json:
+        json_path = Path(args.json)
+        if json_path.is_dir():
+            p.error(f"--json にはファイルのパスを指定してください: {args.json}")
+        if any(parent.exists() and not parent.is_dir() for parent in json_path.parents):
+            p.error(f"--json の親ディレクトリを作れません: {args.json}")
     # BatchedInferencePipeline はVADが前提。途中で失敗すると計測済みの結果も失うので、先に止める
     if "off" in args.vad:
         for model_name in args.models:
@@ -577,6 +597,20 @@ def parse_optional_int(value: str) -> int | None:
     if n <= 0:
         raise argparse.ArgumentTypeError("正の整数か none を指定してください")
     return n
+
+
+def parse_positive_int(value: str) -> int:
+    n = int(value)
+    if n <= 0:
+        raise argparse.ArgumentTypeError("正の整数を指定してください")
+    return n
+
+
+def parse_positive_float(value: str) -> float:
+    x = float(value)
+    if not math.isfinite(x) or x <= 0:
+        raise argparse.ArgumentTypeError("正の数を指定してください")
+    return x
 
 
 def print_environment() -> None:
@@ -603,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
     print_environment()
 
     audio = decode_audio(args.audio, sampling_rate=SAMPLE_RATE)
-    if args.seconds:
+    if args.seconds is not None:
         audio = audio[: int(args.seconds * SAMPLE_RATE)]
     audio_sec = len(audio) / SAMPLE_RATE
     spans = make_chunks(
@@ -614,11 +648,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.reference
         else None
     )
+    # 親ディレクトリを作れない場合(権限が無いなど)は、計測の前に失敗させる
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
     save_dir = Path(args.save_text) if args.save_text else None
     if save_dir is not None:
         save_dir.mkdir(parents=True, exist_ok=True)
         if ref_lines is not None:
-            (save_dir / "reference.norm.txt").write_text(
+            (save_dir / f"{Path(args.audio).stem}.reference.norm.txt").write_text(
                 "\n".join(ref_lines) + "\n", encoding="utf-8"
             )
     print(
@@ -716,6 +753,11 @@ def main(argv: list[str] | None = None) -> int:
                     assign=args.assign,
                     batch_size=batch,
                     batched_timestamps=timestamps and batch is not None,
+                    audio_name=Path(args.audio).stem,
+                    seconds=args.seconds,
+                    compute_type=args.compute_type,
+                    chunk_seconds=args.chunk_seconds,
+                    overlap_seconds=args.overlap_seconds,
                 )
                 diff_lines: list[str] | None = None
                 if ref_lines is not None:
