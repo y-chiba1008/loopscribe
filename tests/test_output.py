@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
 
 import pytest
 from rich.console import Console
+from rich.text import Text
 
 from loopscribe.errors import InvalidOutputNameError
 from loopscribe.output import (
@@ -15,11 +17,13 @@ from loopscribe.output import (
     ConsoleSink,
     MultiSink,
     TxtSink,
+    error_text,
     format_header,
     format_line,
     format_timestamp,
     normalize_output_name,
     unique_output_path,
+    warning_text,
 )
 
 
@@ -182,3 +186,20 @@ def test_multi_sink_writes_remaining_sinks_on_error(tmp_path: Path, error: BaseE
     assert "[00:00:05] テスト" in path.read_text(encoding="utf-8")
     with pytest.raises(ValueError):
         txt.write(AbsoluteSegment(start=7.0, end=8.0, text="閉じた後"))
+
+
+@pytest.mark.parametrize("text", ["[music] 始", "[/music]", ":smile:", "[bold]x", "あ" * 200])
+def test_console_sink_prints_text_as_is_on_one_line(text: str) -> None:
+    """本文は書式や絵文字として解釈せず、非TTYでも折り返さない。"""
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=False, width=80, highlight=False)
+    ConsoleSink(console).write(AbsoluteSegment(start=1.0, end=2.0, text=text))
+    assert stream.getvalue() == f"[00:00:01] {text}\n"
+
+
+@pytest.mark.parametrize(("make", "label"), [(error_text, "エラー"), (warning_text, "警告")])
+def test_labeled_text_keeps_brackets(make: Callable[[object], Text], label: str) -> None:
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=False, width=200, highlight=False)
+    console.print(make(ValueError("[/] [draft] :smile:")))
+    assert stream.getvalue() == f"{label}: [/] [draft] :smile:\n"

@@ -793,3 +793,29 @@ def test_pipeline_user_interrupt_after_write_failure_skips_backlog() -> None:
     assert pipeline.run() == 1
     # チャンク0の書き込み(中断)の直後のチャンク1だけを推論し、以降は推論しない
     assert len(fake.calls) == 2
+
+
+def test_pipeline_continues_when_error_message_has_brackets(tmp_path: Path) -> None:
+    """例外文の角括弧でコンソール表示が失敗せず、スキップして継続する。"""
+
+    class BracketErrorTranscriber(FakeTranscriber):
+        def transcribe(self, *args: object, **kwargs: object) -> list[Segment]:
+            raise RuntimeError("[/tmp/x]")
+
+    wav = tmp_path / "c.wav"
+    _write_silence_wav(wav, seconds=4.0)
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=False, width=200, highlight=False)
+    pipeline = TranscriptionPipeline(
+        WavFileSource(wav),
+        BracketErrorTranscriber([]),
+        ConsoleSink(console),
+        stop_event=threading.Event(),
+        console=console,
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        min_tail_seconds=1.0,
+        wait_timeout=0.05,
+    )
+    assert pipeline.run() == 0
+    assert "[/tmp/x]" in stream.getvalue()
