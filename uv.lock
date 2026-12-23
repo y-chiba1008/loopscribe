@@ -753,7 +753,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "av", specifier = ">=11,<19" },
-    { name = "faster-whisper", specifier = ">=1.1.0" },
+    { name = "faster-whisper", specifier = ">=1.2.0" },
     { name = "numpy", specifier = ">=2.1" },
     { name = "pyaudiowpatch", marker = "sys_platform == 'win32'", specifier = ">=0.2.12.7" },
     { name = "rich", specifier = ">=13.9" },

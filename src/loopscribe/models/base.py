@@ -18,20 +18,22 @@ class ModelSpec(ABC):
     name: ClassVar[str]
     # faster-whisper のサイズ名、または Hugging Face の repo id
     repo_id: ClassVar[str]
+    # 取得するコミット。None なら配布元の最新を使う
+    revision: ClassVar[str | None] = None
 
     def is_available(self, *, cache_dir: str | Path | None = None) -> bool:
         """ローカルキャッシュにモデルがあるか。ネットワークにはアクセスしない。"""
-        return is_model_available(self.repo_id, cache_dir=cache_dir)
+        return is_model_available(self.repo_id, revision=self.revision, cache_dir=cache_dir)
 
     def download(self, *, cache_dir: str | Path | None = None) -> Path:
         """モデルを取得し、設定を修正してローカルパスを返す。"""
-        path = download_model(self.repo_id, cache_dir=cache_dir)
+        path = download_model(self.repo_id, revision=self.revision, cache_dir=cache_dir)
         self.fix_files(path)
         return path
 
     def ensure(self, *, cache_dir: str | Path | None = None) -> Path:
         """未取得なら取得し、設定を修正してローカルパスを返す。"""
-        path = ensure_model(self.repo_id, cache_dir=cache_dir)
+        path = ensure_model(self.repo_id, revision=self.revision, cache_dir=cache_dir)
         self.fix_files(path)
         return path
 

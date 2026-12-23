@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from loopscribe.errors import ModelUnavailableError
 from loopscribe.models import DEFAULT_MODEL, MODELS, get_model
 from loopscribe.models.kotoba import (
     ALIGNMENT_HEADS,
+    REVISION,
     KotobaModel,
     KotobaTranscriber,
     fix_alignment_heads,
@@ -56,7 +58,9 @@ def test_ensure_fixes_files_after_getting_model(tmp_path: Path) -> None:
         patch.object(KotobaModel, "fix_files") as mock_fix,
     ):
         assert spec.ensure() == tmp_path
-    mock_ensure.assert_called_once_with("kotoba-tech/kotoba-whisper-v2.0-faster", cache_dir=None)
+    mock_ensure.assert_called_once_with(
+        "kotoba-tech/kotoba-whisper-v2.0-faster", revision=REVISION, cache_dir=None
+    )
     mock_fix.assert_called_once_with(tmp_path)
 
 
@@ -67,7 +71,9 @@ def test_download_fixes_files_after_download(tmp_path: Path) -> None:
         patch.object(KotobaModel, "fix_files") as mock_fix,
     ):
         assert spec.download() == tmp_path
-    mock_dl.assert_called_once_with("kotoba-tech/kotoba-whisper-v2.0-faster", cache_dir=None)
+    mock_dl.assert_called_once_with(
+        "kotoba-tech/kotoba-whisper-v2.0-faster", revision=REVISION, cache_dir=None
+    )
     mock_fix.assert_called_once_with(tmp_path)
 
 
@@ -75,6 +81,11 @@ def test_small_does_not_touch_files(tmp_path: Path) -> None:
     with patch("loopscribe.models.base.ensure_model", return_value=tmp_path):
         assert SmallModel().ensure() == tmp_path
     assert list(tmp_path.iterdir()) == []
+
+
+def test_kotoba_revision_is_pinned_to_commit() -> None:
+    assert re.fullmatch(r"[0-9a-f]{40}", REVISION)
+    assert get_model("kotoba").revision == REVISION
 
 
 # --- small ---
