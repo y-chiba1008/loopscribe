@@ -27,7 +27,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bench_models import Op, align, normalize_for_cer, normalize_reference  # noqa: E402
-from loopscribe.chunker import ChunkSpan, chunk_span, ownership_bounds  # noqa: E402
+from loopscribe.chunker import (  # noqa: E402
+    ChunkSpan,
+    chunk_span,
+    ownership_bounds,
+    tail_span_after_stop,
+)
 from loopscribe.constants import CHUNK_SECONDS, MIN_TAIL_SECONDS, OVERLAP_SECONDS  # noqa: E402
 
 TIMESTAMP = re.compile(r"^\[\d+:\d{2}:\d{2}\]\s*")
@@ -80,11 +85,15 @@ def production_spans(
             break
         spans.append(span)
         index += 1
-    tail_start = chunk_span(
-        index, chunk_seconds=chunk_seconds, overlap_seconds=overlap_seconds
-    ).start
-    if duration - tail_start >= min_tail_seconds:
-        spans.append(ChunkSpan(index=index, start=tail_start, end=duration))
+    tail = tail_span_after_stop(
+        duration,
+        index,
+        chunk_seconds=chunk_seconds,
+        overlap_seconds=overlap_seconds,
+        min_tail_seconds=min_tail_seconds,
+    )
+    if tail is not None:
+        spans.append(tail)
     return spans
 
 
