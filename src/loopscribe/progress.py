@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from rich.console import Console
 from rich.progress import (
@@ -17,7 +17,7 @@ from rich.progress import (
 from rich.status import Status
 
 from loopscribe.constants import UI_REFRESH_SECONDS
-from loopscribe.output import format_timestamp
+from loopscribe.output import OUTPUT_ERRORS, format_timestamp
 
 
 def format_duration(seconds: float) -> str:
@@ -37,12 +37,22 @@ def progress_ratio(processed_seconds: float, recorded_seconds: float) -> float:
     return min(1.0, max(0.0, processed_seconds / recorded_seconds))
 
 
+def _stop_progress(progress: Progress, console: Console) -> None:
+    """表示を終える。失敗したら、隠したカーソルだけでも戻す。"""
+    try:
+        progress.stop()
+    except OUTPUT_ERRORS:
+        with suppress(*OUTPUT_ERRORS):
+            console.show_cursor(True)
+
+
 class ProgressReporter:
     """処理済み時間 / 録音時間のプログレスバー。
 
     `total_seconds` を渡すと(ファイル入力)、合計をその値に固定し、
     「処理済み / 音声」を表示する(遅れは出さない)。
     標準出力が TTY でない場合は無効化し、本文出力だけを残す。
+    表示の失敗は無視して、処理を止めない。
     """
 
     def __init__(
@@ -87,19 +97,22 @@ class ProgressReporter:
         return self._enabled
 
     def __enter__(self) -> ProgressReporter:
-        self._progress.start()
-        self._task_id = self._progress.add_task(
-            "transcribe",
-            total=1.0,
-            completed=0,
-            processed=format_duration(0.0),
-            recorded=format_duration(self._total_seconds or 0.0),
-            lag=format_duration(0.0),
-        )
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.start()
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.add_task(
+                "transcribe",
+                total=1.0,
+                completed=0,
+                processed=format_duration(0.0),
+                recorded=format_duration(self._total_seconds or 0.0),
+                lag=format_duration(0.0),
+            )
+        self._task_id = next(iter(self._progress.task_ids), None)
         return self
 
     def __exit__(self, *exc_info: object) -> None:
-        self._progress.stop()
+        _stop_progress(self._progress, self.console)
         self._task_id = None
 
     def update(self, processed_seconds: float, recorded_seconds: float) -> None:
@@ -114,14 +127,15 @@ class ProgressReporter:
             recorded = max(0.0, recorded_seconds)
             # recorded が伸び続ける間は total も追従させる(録音中は 100% にならない)
             total = max(recorded, processed, 1e-6)
-        self._progress.update(
-            self._task_id,
-            completed=min(processed, total),
-            total=total,
-            processed=format_duration(processed),
-            recorded=format_duration(recorded),
-            lag=format_duration(lag_seconds(processed, recorded)),
-        )
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.update(
+                self._task_id,
+                completed=min(processed, total),
+                total=total,
+                processed=format_duration(processed),
+                recorded=format_duration(recorded),
+                lag=format_duration(lag_seconds(processed, recorded)),
+            )
 
 
 def format_size(num_bytes: int) -> str:
@@ -133,6 +147,7 @@ class RecordingReporter:
     """`record` の録音時間とファイルサイズの表示。
 
     標準出力が TTY でない場合は無効化する。
+    表示の失敗は無視して、録音を止めない。
     """
 
     def __init__(
@@ -161,27 +176,31 @@ class RecordingReporter:
         return self._enabled
 
     def __enter__(self) -> RecordingReporter:
-        self._progress.start()
-        self._task_id = self._progress.add_task(
-            "record",
-            total=None,
-            recorded=format_duration(0.0),
-            size=format_size(0),
-        )
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.start()
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.add_task(
+                "record",
+                total=None,
+                recorded=format_duration(0.0),
+                size=format_size(0),
+            )
+        self._task_id = next(iter(self._progress.task_ids), None)
         return self
 
     def __exit__(self, *exc_info: object) -> None:
-        self._progress.stop()
+        _stop_progress(self._progress, self.console)
         self._task_id = None
 
     def update(self, recorded_seconds: float, written_bytes: int) -> None:
         if self._task_id is None:
             return
-        self._progress.update(
-            self._task_id,
-            recorded=format_duration(recorded_seconds),
-            size=format_size(written_bytes),
-        )
+        with suppress(*OUTPUT_ERRORS):
+            self._progress.update(
+                self._task_id,
+                recorded=format_duration(recorded_seconds),
+                size=format_size(written_bytes),
+            )
 
 
 @contextmanager

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 import threading
 import time
 import wave
@@ -797,12 +798,14 @@ class _BrokenFile(StringIO):
 
 @pytest.mark.parametrize("quiet", [False, True])
 def test_pipeline_broken_console_warns_to_stderr_and_returns_1(
-    quiet: bool, capsys: pytest.CaptureFixture[str]
+    quiet: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """警告をコンソールに出せなければ、stderr に出して停止し、終了コード1。
 
     `quiet` は、パイプが閉じた後の rich の Console(例外なしで捨てる)に当たる。
     """
+    stderr = StringIO()
+    monkeypatch.setattr(sys, "__stderr__", stderr)
     file = _BrokenFile()
     file.broken = True
     console = Console(file=file, force_terminal=False, width=120, quiet=quiet)
@@ -820,7 +823,7 @@ def test_pipeline_broken_console_warns_to_stderr_and_returns_1(
     )
     assert pipeline.run() == 1
     assert stop.is_set()
-    assert "推論に失敗" in capsys.readouterr().err
+    assert "推論に失敗" in stderr.getvalue()
 
 
 def test_pipeline_user_interrupt_after_write_failure_skips_backlog() -> None:

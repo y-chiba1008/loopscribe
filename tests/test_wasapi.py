@@ -263,3 +263,110 @@ def test_print_device_list_keeps_brackets_in_name() -> None:
     console = Console(record=True, width=120)
     print_device_list([_device(index=1, name="Mic [usb] [/] :smile:")], console=console)
     assert "Mic [usb] [/] :smile:" in console.export_text()
+
+
+def _fake_pyaudio(on_open: Any = None) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """pyaudiowpatch の代わりのモジュールと、その PyAudio とストリーム。"""
+    stream = MagicMock(is_active=MagicMock(return_value=True))
+    pa = MagicMock()
+
+    def _open(**_kwargs: object) -> MagicMock:
+        if on_open is not None:
+            on_open()
+        return stream
+
+    pa.open.side_effect = _open
+    module = MagicMock()
+    module.PyAudio.return_value = pa
+    return module, pa, stream
+
+
+def test_wasapi_source_closed_before_iteration_ends_without_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module, _pa, _stream = _fake_pyaudio()
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.05)
+
+    source.close()
+
+    assert list(source) == []
+    module.PyAudio.assert_not_called()
+
+
+def test_wasapi_source_closed_while_opening_releases_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.05)
+    module, pa, stream = _fake_pyaudio(on_open=source.close)
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+
+    assert list(source) == []
+    stream.close.assert_called_once()
+    pa.terminate.assert_called_once()
+
+
+def test_wasapi_source_close_during_poll_timeout_is_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """キュー待ちがタイムアウトした直後に close されても、切断とみなさない。"""
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.01)
+    module, _pa, stream = _fake_pyaudio()
+    stream.is_active.return_value = False
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    original = source._raise_if_stream_failed
+
+    def _close_then_check() -> None:
+        source.close()
+        original()
+
+    monkeypatch.setattr(source, "_raise_if_stream_failed", _close_then_check)
+
+    assert list(source) == []
+
+
+def test_wasapi_source_close_waits_for_failure_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """切断の確認の途中で別スレッドが close しても、ストリームは確認の後で止める。"""
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.01)
+    module, _pa, stream = _fake_pyaudio()
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    closer = threading.Thread(target=source.close, daemon=True)
+    stopped = threading.Event()
+    stream.stop_stream.side_effect = stopped.set
+
+    def _is_active() -> bool:
+        # close() の中(stop_stream の前の確認)から呼ばれた場合は、そのまま返す
+        if threading.current_thread() is not closer and closer.ident is None:
+            closer.start()
+            assert not stopped.wait(timeout=0.2)
+        return True
+
+    stream.is_active.side_effect = _is_active
+
+    assert list(source) == []
+    closer.join(timeout=2.0)
+    assert stopped.is_set()
+
+
+def test_wasapi_source_ends_iteration_when_close_hangs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """stop_stream が戻らなくても、反復は終わる。"""
+    source = WasapiLoopbackSource(
+        _device(index=5, name="Speakers"), queue_poll_seconds=0.01, close_timeout_seconds=0.1
+    )
+    module, _pa, stream = _fake_pyaudio()
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    release = threading.Event()
+    stream.stop_stream.side_effect = lambda: release.wait(timeout=10.0)
+    reader = threading.Thread(target=lambda: list(source), daemon=True)
+    reader.start()
+    time.sleep(0.05)
+    closer = threading.Thread(target=source.close, daemon=True)
+    closer.start()
+
+    reader.join(timeout=2.0)
+    ended = not reader.is_alive()
+    release.set()
+    closer.join(timeout=2.0)
+    assert ended

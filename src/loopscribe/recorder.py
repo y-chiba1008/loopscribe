@@ -16,7 +16,7 @@ from rich.console import Console
 from loopscribe.audio.source import AudioSource
 from loopscribe.capture import AudioCapture
 from loopscribe.constants import RECORD_FLUSH_SECONDS, SAMPLE_RATE, UI_REFRESH_SECONDS
-from loopscribe.output import warning_text
+from loopscribe.output import print_safely, warning_text
 from loopscribe.progress import RecordingReporter
 
 # 標準ライブラリの wave が書く PCM のヘッダ(RIFF + fmt + data)
@@ -165,8 +165,8 @@ class Recorder:
             self._writer.write(samples)
         except Exception as exc:
             self._write_failed = True
-            self._warn(f"wav の書き込みに失敗したため録音を停止します: {exc}")
             self._stop_event.set()
+            self._warn(f"wav の書き込みに失敗したため録音を停止します: {exc}")
             return
         self._recorded_samples += samples.size
         self._update_progress()
@@ -188,4 +188,5 @@ class Recorder:
         if self._on_warning is not None:
             self._on_warning(message)
         else:
-            self._console.print(warning_text(message), soft_wrap=True)
+            # 表示できなくても録音は続ける
+            print_safely(self._console, warning_text(message), plain=f"警告: {message}")
