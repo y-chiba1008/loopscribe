@@ -34,7 +34,6 @@ CLIP_SECONDS = 15
 BATCH_SIZE = 1
 # 時刻トークンなしでは、クリップの最後の発話を出さずに終わることがある
 WITHOUT_TIMESTAMPS = False
-CONDITION_ON_PREVIOUS_TEXT = False
 
 # 配布の config.json には large-v3 の値(デコーダーの7〜25層)が入っているが、
 # デコーダーは2層しかなく、word_timestamps=True で ctranslate2 が異常終了する。
@@ -94,14 +93,12 @@ class KotobaTranscriber:
         clip_seconds: int = CLIP_SECONDS,
         batch_size: int = BATCH_SIZE,
         without_timestamps: bool = WITHOUT_TIMESTAMPS,
-        condition_on_previous_text: bool = CONDITION_ON_PREVIOUS_TEXT,
     ) -> None:
         self._language = language
         self._beam_size = beam_size
         self._clip_seconds = clip_seconds
         self._batch_size = batch_size
         self._without_timestamps = without_timestamps
-        self._condition_on_previous_text = condition_on_previous_text
         model = WhisperModel(
             str(model_name_or_path),
             device="cpu",
@@ -117,7 +114,6 @@ class KotobaTranscriber:
             beam_size=self._beam_size,
             # VADでクリップに区切るので、オフにしない
             vad_filter=True,
-            condition_on_previous_text=self._condition_on_previous_text,
             chunk_length=self._clip_seconds,
             batch_size=self._batch_size,
             without_timestamps=self._without_timestamps,

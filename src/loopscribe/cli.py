@@ -280,14 +280,19 @@ def _resolve_writable_output(
 
 
 def _resolve_named_output(
-    console: Console, output_dir: Path, output_name: str | None, suffix: str
+    console: Console,
+    output_dir: Path,
+    output_name: str | None,
+    suffix: str,
+    *,
+    name_format: str = OUTPUT_NAME_FORMAT,
 ) -> OutputTarget | None:
     """`-n` の名前を検査し、出力先を決める。不正な名前や書き込めない出力先は終了コード1。
 
     未指定なら、書き込めることだけを確かめて None を返す(名前は開始時刻から後で作る)。
     """
     if output_name is None:
-        path = output_dir / f"{datetime.now().strftime(OUTPUT_NAME_FORMAT)}{suffix}"
+        path = output_dir / f"{datetime.now().strftime(name_format)}{suffix}"
         try:
             _check_writable(console, path)
         except OSError as exc:
@@ -442,11 +447,12 @@ def run_transcription(
     output: OutputTarget | None = None,
     device_label: str | None = None,
     stop_event: threading.Event | None = None,
+    name_format: str = OUTPUT_NAME_FORMAT,
 ) -> int:
     """システム音声の AudioSource から文字起こしを実行する(`start`)。
 
     `output` は起動時に決めた txt の作成先。
-    未指定なら、開始時刻から `OUTPUT_NAME_FORMAT` で作り、`output_dir` に置く。
+    未指定なら、開始時刻から `name_format` で作り、`output_dir` に置く。
     """
     stop = stop_event if stop_event is not None else threading.Event()
 
@@ -461,9 +467,7 @@ def run_transcription(
             return 1
 
         started_at = datetime.now()
-        default_path = output_dir / (
-            f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{TRANSCRIPT_SUFFIX}"
-        )
+        default_path = output_dir / (f"{started_at.strftime(name_format)}{TRANSCRIPT_SUFFIX}")
         created = _create_output_file(
             console,
             output or default_path,
@@ -510,6 +514,7 @@ def run_file_transcription(
     output: OutputTarget,
     model_name: str = DEFAULT_MODEL,
     stop_event: threading.Event | None = None,
+    read_ahead_seconds: float = FILE_READ_AHEAD_SECONDS,
 ) -> int:
     """wav ファイルを文字起こしする(`transcribe`)。
 
@@ -569,7 +574,7 @@ def run_file_transcription(
                     console=console,
                     lag_warn_seconds=0.0,
                     buffer_warn_mb=math.inf,
-                    read_ahead_seconds=FILE_READ_AHEAD_SECONDS,
+                    read_ahead_seconds=read_ahead_seconds,
                     process_backlog_on_stop=False,
                     progress=progress,
                     reporter=reporter,
@@ -619,11 +624,12 @@ def run_recording(
     output: OutputTarget | None = None,
     device_label: str | None = None,
     stop_event: threading.Event | None = None,
+    name_format: str = OUTPUT_NAME_FORMAT,
 ) -> int:
     """AudioSource を wav に録音する。
 
     `output` は起動時に決めた wav の作成先。
-    未指定なら、開始時刻から `OUTPUT_NAME_FORMAT` で作り、`output_dir` に置く。
+    未指定なら、開始時刻から `name_format` で作り、`output_dir` に置く。
     """
     stop = stop_event if stop_event is not None else threading.Event()
 
@@ -633,7 +639,7 @@ def run_recording(
             return 1
 
         started_at = datetime.now()
-        default_path = output_dir / (f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{RECORDING_SUFFIX}")
+        default_path = output_dir / (f"{started_at.strftime(name_format)}{RECORDING_SUFFIX}")
         created = _create_output_file(
             console,
             output or default_path,
