@@ -146,3 +146,71 @@ def test_stop_stops_acquiring() -> None:
     _run(capture)
     # 停止の時点で取得済みだった1ブロックまで読んで終わる
     assert sum(s.size for s in received) == 4 * 160
+
+
+def test_capture_failure_flushes_resampler() -> None:
+    """取得が失敗しても、リサンプラに残った音声を渡す。"""
+    blocks = [np.zeros((4_800, 2), dtype=np.float32) for _ in range(10)]
+    totals: list[int] = []
+    for fail in (False, True):
+        received: list[NDArray[np.int16]] = []
+        source = _ListSource(blocks, sample_rate=48_000, fail=fail)
+        capture = AudioCapture(
+            source, received.append, stop_event=threading.Event(), on_warning=lambda _m: None
+        )
+        _run(capture)
+        totals.append(sum(s.size for s in received))
+    assert totals[1] == totals[0]
+
+
+def test_capture_converter_failure_finishes() -> None:
+    """変換の準備に失敗しても、`on_finish` を呼んで終わる(後段を待たせ続けない)。"""
+    warnings: list[str] = []
+    stop = threading.Event()
+    finished: list[bool] = []
+    source = _ListSource([])
+    source.channels = 0
+    capture = AudioCapture(
+        source,
+        lambda _s: None,
+        stop_event=stop,
+        on_warning=warnings.append,
+        on_finish=lambda: finished.append(True),
+    )
+    _run(capture)
+    assert capture.failed is True
+    assert stop.is_set()
+    assert len(warnings) == 1
+    assert finished == [True]
+    assert source.closed >= 1
+
+
+class _OverflowSource(_ListSource):
+    """ブロックを返すたびに、オーバーフローが1回増えるソース。"""
+
+    overflow_count = 0
+
+    def __iter__(self):
+        for block in super().__iter__():
+            self.overflow_count += 1
+            yield block
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_capture_limits_overflow_warnings(fail: bool) -> None:
+    """最初の1回と、終了時の累計だけを警告する。"""
+    warnings: list[str] = []
+    source = _OverflowSource([np.zeros((160, 1), dtype=np.float32)] * 5, fail=fail)
+    capture = AudioCapture(
+        source,
+        lambda _s: None,
+        stop_event=threading.Event(),
+        on_warning=warnings.append,
+        overflow_warn_interval_seconds=3600.0,
+    )
+    _run(capture)
+    overflow = [w for w in warnings if "欠けた" in w]
+    assert len(overflow) == 2
+    assert "累計 1 回" in overflow[0]
+    assert "累計 5 回" in overflow[1]
+    assert capture.failed is fail

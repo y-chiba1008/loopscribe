@@ -5,6 +5,7 @@ from __future__ import annotations
 import _thread
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -451,3 +452,43 @@ def test_wasapi_source_opening_thread_lives_until_close(monkeypatch: pytest.Monk
     source.close()
     threads[0].join(timeout=2.0)
     assert not threads[0].is_alive()
+
+
+def test_wasapi_source_counts_input_overflow() -> None:
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"))
+    source._pyaudio_mod = MagicMock(paInputOverflow=0x2)
+    for status in (0, 0x2, 0x4, 0x6):
+        source._callback(b"\x00" * 4, 1, None, status)
+    assert source.overflow_count == 2
+
+
+def test_wasapi_source_keeps_block_when_close_runs_during_empty_check() -> None:
+    """キューが空かの確認と同時に close() が走っても、直前のブロックを落とさない。"""
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.01)
+    source.open = lambda: None  # type: ignore[method-assign]
+    source._stream = MagicMock(is_active=MagicMock(return_value=True))
+    pcm = np.array([1000, -1000], dtype="<i2").tobytes()
+    injected: list[bool] = []
+
+    def then_close(check: Callable[[], bool]) -> Callable[[], bool]:
+        """終了判定の最初の確認の直後に、最後のブロックが届いて close() が終わる。"""
+
+        def _check() -> bool:
+            result = check()
+            if not injected:
+                injected.append(True)
+                source._queue.put(pcm)
+                source.close()
+            return result
+
+        return _check
+
+    inner = source._queue
+    source._queue = MagicMock(
+        get=inner.get, put=inner.put, empty=MagicMock(side_effect=then_close(inner.empty))
+    )
+    source._close_done.is_set = then_close(source._close_done.is_set)  # type: ignore[method-assign]
+
+    blocks = list(source)
+
+    assert len(blocks) == 1
