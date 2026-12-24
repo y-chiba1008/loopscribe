@@ -563,3 +563,44 @@ def test_wasapi_source_open_rejects_changed_device(
     assert "[5] Speakers のループバックの番号 105" in str(excinfo.value)
     pa.open.assert_not_called()
     pa.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("selector", "default_name", "fails"),
+    [
+        (None, "Speakers", False),
+        (None, "Headset", True),
+        (None, OSError("no default"), True),
+        # 指定した場合は、既定が変わっても開く
+        ("5", "Headset", False),
+    ],
+)
+def test_wasapi_source_open_checks_default_device(
+    monkeypatch: pytest.MonkeyPatch, selector: str | None, default_name: object, fails: bool
+) -> None:
+    module, pa, _stream = _fake_pyaudio()
+    # 既定の番号がずれていても、名前で比べる
+    pa.get_host_api_info_by_type.return_value = {"defaultOutputDevice": 9}
+
+    def _info(index: int) -> dict[str, object]:
+        if index != 9:
+            return {"name": "Speakers [Loopback]"}
+        if isinstance(default_name, OSError):
+            raise default_name
+        return {"name": default_name}
+
+    pa.get_device_info_by_index.side_effect = _info
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    devices = [_device(index=5, name="Speakers", is_default=True)]
+    monkeypatch.setattr("loopscribe.audio.wasapi.list_output_devices", lambda: devices)
+    source = open_loopback_source(selector)
+
+    if fails:
+        with pytest.raises(FatalStartupError, match="既定の出力デバイス"):
+            source.open()
+        pa.open.assert_not_called()
+        pa.terminate.assert_called_once()
+    else:
+        source.open()
+        pa.open.assert_called_once()
+    source.close()

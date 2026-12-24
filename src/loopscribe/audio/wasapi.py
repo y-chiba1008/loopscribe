@@ -214,6 +214,8 @@ def open_loopback_source(
         info,
         frames_per_buffer=frames_per_buffer,
         warnings=_selection_warnings(device, devices, info),
+        # 指定が無く既定を選んだ場合だけ、開く直前にも既定のままかを確かめる
+        require_default=(device is None or device.strip() == "") and info.is_default,
     )
 
 
@@ -232,6 +234,7 @@ class WasapiLoopbackSource:
         queue_poll_seconds: float = WASAPI_QUEUE_POLL_SECONDS,
         close_timeout_seconds: float = WASAPI_CLOSE_TIMEOUT_SECONDS,
         warnings: tuple[str, ...] = (),
+        require_default: bool = False,
     ) -> None:
         if frames_per_buffer <= 0:
             raise ValueError("frames_per_buffer は 1 以上であること")
@@ -243,6 +246,7 @@ class WasapiLoopbackSource:
             )
         self._device = device
         self._warnings = warnings
+        self._require_default = require_default
         self._frames_per_buffer = frames_per_buffer
         self._queue_poll_seconds = queue_poll_seconds
         self._close_timeout_seconds = close_timeout_seconds
@@ -383,6 +387,8 @@ class WasapiLoopbackSource:
         try:
             pa = pyaudio_mod.PyAudio()
             self._check_device_unchanged(pa)
+            if self._require_default:
+                self._check_default_unchanged(pyaudio_mod, pa)
             stream = pa.open(
                 format=pyaudio_mod.paInt16,
                 channels=self._channels,
@@ -430,6 +436,25 @@ class WasapiLoopbackSource:
                 f"{self.device_label} のループバックの番号 {index} が、"
                 f"{expected} から {actual} に変わっています。"
                 "機器の構成が変わった可能性があります。"
+            )
+
+    def _check_default_unchanged(self, pyaudio_mod: Any, pa: Any) -> None:
+        """既定の出力デバイスが、選んだときのままかを確かめる。違えば FatalStartupError。
+
+        番号はずれることがあるので、名前で比べる。
+        """
+        index = int(_wasapi_host_api(pyaudio_mod, pa)["defaultOutputDevice"])
+        try:
+            actual = str(pa.get_device_info_by_index(index)["name"])
+        except OSError as exc:
+            raise FatalStartupError(
+                f"既定の出力デバイスが {self.device_label} ではなくなりました。"
+                f"もう一度実行してください: {exc}"
+            ) from exc
+        if actual != self._device.name:
+            raise FatalStartupError(
+                f"既定の出力デバイスが {self.device_label} から {actual} に変わっています。"
+                "もう一度実行してください。"
             )
 
     def _callback(
