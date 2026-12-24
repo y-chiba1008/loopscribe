@@ -271,6 +271,7 @@ def _fake_pyaudio(on_open: Any = None) -> tuple[MagicMock, MagicMock, MagicMock]
     """pyaudiowpatch の代わりのモジュールと、その PyAudio とストリーム。"""
     stream = MagicMock(is_active=MagicMock(return_value=True))
     pa = MagicMock()
+    pa.get_device_info_by_index.return_value = {"name": "Speakers [Loopback]"}
 
     def _open(**_kwargs: object) -> MagicMock:
         if on_open is not None:
@@ -507,3 +508,56 @@ def test_wasapi_source_yields_block_arriving_just_before_stream_stops() -> None:
         blocks.extend(source)
 
     assert len(blocks) == 1
+
+
+@pytest.mark.parametrize("selector", [None, "7", "107"])
+def test_open_loopback_source_warns_same_name_devices(
+    monkeypatch: pytest.MonkeyPatch, selector: str | None
+) -> None:
+    # 同名の2台は、どちらも1台目のループバックに対応付く
+    devices = [
+        _device(index=5, name="Speakers", loopback_index=107),
+        _device(index=7, name="Speakers", loopback_index=107, is_default=True),
+    ]
+    monkeypatch.setattr("loopscribe.audio.wasapi.list_output_devices", lambda: devices)
+
+    source = open_loopback_source(selector)
+
+    assert len(source.warnings) == 1
+    assert "区別できません" in source.warnings[0]
+
+
+def test_open_loopback_source_warns_fallback_to_first_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    devices = [_device(index=1, name="Headphones"), _device(index=5, name="Speakers")]
+    monkeypatch.setattr("loopscribe.audio.wasapi.list_output_devices", lambda: devices)
+
+    source = open_loopback_source(None)
+
+    assert source.device_label == "[1] Headphones"
+    assert len(source.warnings) == 1
+    assert "既定の出力デバイスが見つからない" in source.warnings[0]
+    # 指定した場合は、既定でなくても警告しない
+    assert open_loopback_source("5").warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        ({"name": "Headphones [Loopback]"}, "に変わっています"),
+        (OSError("invalid device"), "見つかりません"),
+    ],
+)
+def test_wasapi_source_open_rejects_changed_device(
+    monkeypatch: pytest.MonkeyPatch, result: object, message: str
+) -> None:
+    module, pa, _stream = _fake_pyaudio()
+    pa.get_device_info_by_index.side_effect = [result]
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"))
+
+    with pytest.raises(FatalStartupError, match=message):
+        source.open()
+    pa.open.assert_not_called()
+    pa.terminate.assert_called_once()

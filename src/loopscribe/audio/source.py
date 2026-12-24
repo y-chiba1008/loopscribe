@@ -33,3 +33,17 @@ class AudioSource(Protocol):
     def __iter__(self) -> Iterator[NDArray[np.float32]]: ...
 
     def close(self) -> None: ...
+
+
+class LoopbackSource(AudioSource, Protocol):
+    """出力デバイスから取得する AudioSource。"""
+
+    @property
+    def device_label(self) -> str:
+        """取得の対象のデバイス。録音の開始時に表示する。"""
+        ...
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """デバイスの選択についての警告。"""
+        ...
