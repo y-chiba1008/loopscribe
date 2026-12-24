@@ -214,20 +214,41 @@ def _resolve_target(console: Console, requested: Path) -> OutputTarget:
 
 
 def _create_output_file[T](
-    console: Console, target: OutputTarget, create: Callable[[Path], T]
-) -> tuple[T, Path]:
+    console: Console,
+    target: OutputTarget | Path,
+    create: Callable[[Path], T],
+    describe_error: Callable[[Path, OSError], Text],
+) -> tuple[T, Path] | None:
     """`create` で出力ファイルを新規作成し、作ったものとパスを返す。
 
+    `target` がパスの場合は、ここで作成先を決める。
     `create` は、ファイルが既にあれば `FileExistsError` を出すこと。
     作成先を決めた後に同名のファイルが作られていたら、元の名前から連番を付け直す。
+    作れなければ、実際に作ろうとしたパスでエラーを出して None。
     """
-    path = target.path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    while True:
-        try:
-            return create(path), path
-        except FileExistsError:
-            path = _resolve_target(console, target.requested).path
+    if isinstance(target, OutputTarget):
+        requested, path = target.requested, target.path
+    else:
+        requested = path = target
+    try:
+        if not isinstance(target, OutputTarget):
+            path = _resolve_target(console, requested).path
+        announced = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        while True:
+            try:
+                return create(path), path
+            except FileExistsError:
+                path = _resolve_target(console, requested).path
+                # 連番の無い名前に戻る場合は resolve_output_path が警告しないので、ここで知らせる
+                if path == requested and path != announced:
+                    console.print(
+                        warning_text(f"保存先を {announced.name} から {path.name} に変更します。"),
+                        soft_wrap=True,
+                    )
+    except OSError as exc:
+        console.print(describe_error(path, exc), soft_wrap=True)
+        return None
 
 
 def _output_error_text(path: Path, exc: OSError) -> Text:
@@ -415,17 +436,15 @@ def run_transcription(
         default_path = output_dir / (
             f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{TRANSCRIPT_SUFFIX}"
         )
-        try:
-            target = output or _resolve_target(console, default_path)
-            txt_sink, txt_path = _create_output_file(
-                console,
-                target,
-                lambda path: TxtSink(path, started_at=started_at, model_name=spec.repo_id),
-            )
-        except OSError as exc:
-            path = output.path if output else default_path
-            console.print(_output_error_text(path, exc), soft_wrap=True)
+        created = _create_output_file(
+            console,
+            output or default_path,
+            lambda path: TxtSink(path, started_at=started_at, model_name=spec.repo_id),
+            _output_error_text,
+        )
+        if created is None:
             return 1
+        txt_sink, txt_path = created
 
         sink = MultiSink([ConsoleSink(console), txt_sink])
         with (
@@ -478,20 +497,20 @@ def run_file_transcription(
         spec, transcriber = loaded
 
         started_at = datetime.now()
-        try:
-            txt_sink, _ = _create_output_file(
-                console,
-                output,
-                lambda path: TxtSink(
-                    path,
-                    started_at=started_at,
-                    model_name=spec.repo_id,
-                    input_name=input_path.name,
-                ),
-            )
-        except OSError as exc:
-            console.print(_output_error_text(output.path, exc), soft_wrap=True)
+        created = _create_output_file(
+            console,
+            output,
+            lambda path: TxtSink(
+                path,
+                started_at=started_at,
+                model_name=spec.repo_id,
+                input_name=input_path.name,
+            ),
+            _output_error_text,
+        )
+        if created is None:
             return 1
+        txt_sink, _ = created
         sink = MultiSink([ConsoleSink(console), txt_sink])
         user_interrupt = threading.Event()
         with (
@@ -568,12 +587,15 @@ def run_recording(
 
         started_at = datetime.now()
         default_path = output_dir / (f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{RECORDING_SUFFIX}")
-        try:
-            target = output or _resolve_target(console, default_path)
-            writer, wav_path = _create_output_file(console, target, WavWriter)
-        except OSError as exc:
-            console.print(error_text(f"wav を作成できません: {exc}"), soft_wrap=True)
+        created = _create_output_file(
+            console,
+            output or default_path,
+            WavWriter,
+            lambda _path, exc: error_text(f"wav を作成できません: {exc}"),
+        )
+        if created is None:
             return 1
+        writer, wav_path = created
 
         with _handle_sigint(console, stop, first_message="録音を止め、ファイルを確定します..."):
             console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")

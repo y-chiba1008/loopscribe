@@ -377,6 +377,51 @@ def test_renumbers_from_requested_name_when_numbered_file_appears(
     assert f"meeting{suffix} は既にあるため、meeting_3{suffix} に保存します" in result.stdout
 
 
+def test_warns_when_renumbering_returns_to_requested_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "meeting.txt").write_text("既存", encoding="utf-8")
+
+    def _move_original_and_create_numbered() -> None:
+        (tmp_path / "meeting.txt").rename(tmp_path / "moved.txt")
+        (tmp_path / "meeting_2.txt").write_text("後から作られた", encoding="utf-8")
+
+    _patch_start(monkeypatch, _FakeSpec(on_ensure=_move_original_and_create_numbered))
+
+    result = runner.invoke(app, ["start", "-o", str(tmp_path), "-n", "meeting"])
+
+    assert result.exit_code == 0
+    assert (tmp_path / "meeting.txt").is_file()
+    assert "保存先を meeting_2.txt から meeting.txt に変更します" in result.stdout
+
+
+@pytest.mark.parametrize("output_name", ["meeting", None])
+def test_create_error_shows_attempted_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, output_name: str | None
+) -> None:
+    """付け直した後の作成に失敗したら、実際に作ろうとしたパスを表示する。"""
+    attempted: list[Path] = []
+
+    def _fail_second(path: Path, **kwargs: object) -> None:
+        attempted.append(path)
+        if len(attempted) == 1:
+            path.write_text("後から作られた", encoding="utf-8")
+            raise FileExistsError(path)
+        raise PermissionError("denied")
+
+    _patch_start(monkeypatch, _FakeSpec())
+    monkeypatch.setattr("loopscribe.cli.TxtSink", _fail_second)
+    args = ["start", "-o", str(tmp_path)]
+    if output_name is not None:
+        args += ["-n", output_name]
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 1
+    assert attempted[1].stem.endswith("_2")
+    assert f"出力先に書き込めません: {attempted[1]}: denied" in result.stdout.replace("\n", "")
+
+
 @pytest.mark.parametrize("command", ["start", "record"])
 def test_numbers_dangling_symlink(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
