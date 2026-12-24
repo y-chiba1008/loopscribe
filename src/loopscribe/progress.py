@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 
@@ -9,12 +10,15 @@ from rich.console import Console
 from rich.progress import (
     BarColumn,
     Progress,
+    ProgressColumn,
     SpinnerColumn,
+    Task,
     TaskID,
-    TaskProgressColumn,
     TextColumn,
 )
 from rich.status import Status
+from rich.table import Column
+from rich.text import Text
 
 from loopscribe.constants import UI_REFRESH_SECONDS
 from loopscribe.output import OUTPUT_ERRORS, format_timestamp
@@ -35,6 +39,28 @@ def progress_ratio(processed_seconds: float, recorded_seconds: float) -> float:
     if recorded_seconds <= 0:
         return 0.0
     return min(1.0, max(0.0, processed_seconds / recorded_seconds))
+
+
+def floored_percentage(completed: float, total: float) -> int:
+    """割合(%)を切り捨てた整数にする。100 は `completed` が `total` に達した場合だけ。"""
+    if total <= 0:
+        return 0
+    if completed >= total:
+        return 100
+    # 割り算の丸めで、未完了が 100 にならないようにする
+    return min(99, max(0, math.floor(completed * 100 / total)))
+
+
+class _FlooredPercentageColumn(ProgressColumn):
+    """切り捨てた割合を表示する列(rich の `TaskProgressColumn` は四捨五入する)。"""
+
+    def __init__(self) -> None:
+        # 幅が狭くても、割合を省略させない
+        super().__init__(table_column=Column(no_wrap=True))
+
+    def render(self, task: Task) -> Text:
+        percent = floored_percentage(task.completed, task.total or 0.0)
+        return Text(f"{percent:>3}%", style="progress.percentage")
 
 
 def _stop_progress(progress: Progress, console: Console) -> None:
@@ -73,14 +99,14 @@ class ProgressReporter:
             columns = (
                 TextColumn("処理済み {task.fields[processed]} / 録音 {task.fields[recorded]}"),
                 BarColumn(bar_width=None),
-                TaskProgressColumn(),
+                _FlooredPercentageColumn(),
                 TextColumn("遅れ {task.fields[lag]}"),
             )
         else:
             columns = (
                 TextColumn("処理済み {task.fields[processed]} / 音声 {task.fields[recorded]}"),
                 BarColumn(bar_width=None),
-                TaskProgressColumn(),
+                _FlooredPercentageColumn(),
             )
         self._progress = Progress(
             *columns,

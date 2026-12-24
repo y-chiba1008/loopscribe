@@ -386,10 +386,28 @@ def _handle_sigint(
         signal.signal(signal.SIGINT, previous)
 
 
+def _announce_download(console: Console, spec: ModelSpec) -> None:
+    """モデルが未取得なら、取得を始めることを知らせる(取得中は何も表示されないため)。"""
+    try:
+        available = spec.is_available()
+    except OSError:
+        # キャッシュを読めない場合のエラーは、この後の `ensure` が出す
+        return
+    if not available:
+        console.print(
+            Text(
+                f"モデル '{spec.repo_id}' が未取得のため、取得を始めます"
+                "(完了まで時間がかかることがあります)..."
+            ),
+            soft_wrap=True,
+        )
+
+
 def _load_transcriber(console: Console, model_name: str) -> tuple[ModelSpec, Transcriber] | None:
     """モデルを取得して読み込む。取得できなければエラーを出して None。"""
     try:
         spec = get_model(model_name)
+        _announce_download(console, spec)
         model_path = spec.ensure()
     except (ValueError, ModelUnavailableError) as exc:
         console.print(error_text(exc), soft_wrap=True)
@@ -559,8 +577,11 @@ def run_file_transcription(
                 code = pipeline.run()
                 interrupted = code == 0 and stop.is_set()
                 short_seconds = source.short_read_seconds
-                # 途中で切れた wav は、読めた長さまでの進捗のままにする
-                if code == 0 and not interrupted and short_seconds is None:
+                if short_seconds is not None:
+                    # 途中で切れた wav は、中断や失敗で終わる場合も、読めた長さを上限にする。
+                    # リサンプル後の長さは、丸めでヘッダの長さに届くことがある
+                    reporter.update(min(progress.processed_seconds, short_seconds), total_seconds)
+                elif code == 0 and not interrupted:
                     reporter.update(total_seconds, total_seconds)
 
             if short_seconds is not None:

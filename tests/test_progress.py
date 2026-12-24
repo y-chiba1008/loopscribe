@@ -12,6 +12,7 @@ from rich.progress import Progress
 from loopscribe.progress import (
     ProgressReporter,
     RecordingReporter,
+    floored_percentage,
     format_duration,
     format_size,
     lag_seconds,
@@ -61,6 +62,32 @@ def test_progress_reporter_fixed_total_shows_audio_length() -> None:
     assert "処理済み 00:05:00 / 音声 00:10:00" in out
     assert "50%" in out
     assert "遅れ" not in out
+
+
+@pytest.mark.parametrize(
+    ("completed", "total", "expected"),
+    [
+        (0.0, 1e-6, 0),
+        (50.0, 100.0, 50),
+        # 約2時間の録音で、遅れが30秒
+        (7170.0, 7200.0, 99),
+        (7199.999, 7200.0, 99),
+        (7200.0, 7200.0, 100),
+    ],
+)
+def test_floored_percentage(completed: float, total: float, expected: int) -> None:
+    assert floored_percentage(completed, total) == expected
+
+
+@pytest.mark.parametrize("total_seconds", [None, 7200.0])
+def test_progress_reporter_does_not_round_up_to_100_percent(total_seconds: float | None) -> None:
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=True, width=120, highlight=False)
+    with ProgressReporter(console, enabled=True, total_seconds=total_seconds) as reporter:
+        reporter.update(7170.0, 7200.0)
+    out = stream.getvalue()
+    assert "99%" in out
+    assert "100%" not in out
 
 
 def test_format_size() -> None:
@@ -138,3 +165,14 @@ def test_reporter_keeps_updating_after_first_render_fails(
 
     with reporter:
         assert reporter._task_id is not None
+
+
+@pytest.mark.parametrize(("total_seconds", "width"), [(None, 56), (None, 50), (7200.0, 40)])
+def test_progress_percentage_is_not_truncated_on_narrow_console(
+    total_seconds: float | None, width: int
+) -> None:
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=True, width=width, highlight=False)
+    with ProgressReporter(console, enabled=True, total_seconds=total_seconds) as reporter:
+        reporter.update(7170.0, 7200.0)
+    assert "99%" in stream.getvalue()

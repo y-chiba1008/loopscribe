@@ -278,8 +278,12 @@ class _FakeSpec:
         on_load: Callable[[], None] | None = None,
     ) -> None:
         self._on_ensure = on_ensure
+        self.available = True
         self._on_load = on_load
         self._transcriber = transcriber or FakeTranscriber()
+
+    def is_available(self) -> bool:
+        return self.available
 
     def ensure(self) -> Path:
         if self._on_ensure is not None:
@@ -1403,3 +1407,118 @@ def test_shows_device_name_and_selection_warnings(
     assert "区別できません" in result.stdout
     started = result.stdout.index("録音を開始します")
     assert result.stdout.index("デバイス: [5] Speakers [usb]") > started
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_transcribe_announces_model_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, available: bool
+) -> None:
+    """未取得の場合だけ、取得の前にメッセージを1行出す。"""
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=1.0)
+    console_output = StringIO()
+    before_ensure: list[str] = []
+    spec = _FakeSpec(on_ensure=lambda: before_ensure.append(console_output.getvalue()))
+    spec.available = available
+    _patch_transcribe(monkeypatch, spec)
+    monkeypatch.setattr(
+        "loopscribe.cli._make_console",
+        lambda: Console(file=console_output, width=40, highlight=False),
+    )
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    assert result.exit_code == 0
+    expected = 0 if available else 1
+    assert before_ensure[0].count("取得を始めます") == expected
+    assert console_output.getvalue().count("取得を始めます") == expected
+
+
+def test_transcribe_unreadable_cache_leaves_error_to_ensure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """未取得かどうかを調べられない場合は、`ensure` のエラーを出す。"""
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=1.0)
+
+    def _raise_model_unavailable() -> None:
+        raise ModelUnavailableError("キャッシュを読めません")
+
+    def _raise_os_error() -> bool:
+        raise PermissionError("denied")
+
+    spec = _FakeSpec(on_ensure=_raise_model_unavailable)
+    monkeypatch.setattr(spec, "is_available", _raise_os_error)
+    _patch_transcribe(monkeypatch, spec)
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "キャッシュを読めません" in result.stdout
+    assert "取得を始めます" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("sample_rate", "missing_frames"),
+    [
+        # 欠けが0.5%未満(四捨五入では100%になる)
+        (16_000, 160),
+        # リサンプル後の長さが、丸めでヘッダの長さに届く欠け
+        (48_000, 1),
+    ],
+)
+def test_transcribe_slightly_truncated_wav_does_not_show_100_percent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sample_rate: int, missing_frames: int
+) -> None:
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=5.0, sample_rate=sample_rate)
+    with wav.open("r+b") as f:
+        f.truncate(44 + (5 * sample_rate - missing_frames) * 2)
+    _patch_transcribe(monkeypatch)
+    console_output = StringIO()
+    console = Console(file=console_output, force_terminal=True, width=120, highlight=False)
+    monkeypatch.setattr("loopscribe.cli._make_console", lambda: console)
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    assert result.exit_code == 0
+    output = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", console_output.getvalue())
+    percentages = re.findall(r"(\d+)%", output)
+    assert percentages
+    # 途中の描画は別として、残る最後の表示が100%でないこと
+    assert percentages[-1] == "99"
+
+
+@pytest.mark.parametrize(("cause", "exit_code"), [("interrupt", 130), ("write_failure", 1)])
+def test_transcribe_truncated_wav_stopped_midway_does_not_show_100_percent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str, exit_code: int
+) -> None:
+    """最後のチャンクの推論中の Ctrl+C や出力の失敗でも、欠けがあれば100%にしない。"""
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=5.0, sample_rate=48_000)
+    with wav.open("r+b") as f:
+        f.truncate(44 + (5 * 48_000 - 1) * 2)
+
+    class _Transcriber(FakeTranscriber):
+        def transcribe(self, samples: np.ndarray) -> list[Segment]:
+            if cause == "interrupt":
+                _thread.interrupt_main()
+                # main スレッドがシグナルを処理するのを待つ
+                threading.Event().wait(0.5)
+            return [Segment(start=0.5, end=1.0, text="こんにちは")]
+
+    def _fail_write(_self: TxtSink, _segment: object) -> None:
+        raise OSError("disk full")
+
+    if cause == "write_failure":
+        monkeypatch.setattr(TxtSink, "write", _fail_write)
+    _patch_transcribe(monkeypatch, _FakeSpec(transcriber=_Transcriber()))
+    console_output = StringIO()
+    console = Console(file=console_output, force_terminal=True, width=120, highlight=False)
+    monkeypatch.setattr("loopscribe.cli._make_console", lambda: console)
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    assert result.exit_code == exit_code
+    output = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", console_output.getvalue())
+    assert re.findall(r"(\d+)%", output)[-1] == "99"
