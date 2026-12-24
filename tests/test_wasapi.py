@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _thread
 import threading
 import time
 from typing import Any
@@ -114,7 +115,7 @@ def test_wasapi_source_iterates_queued_blocks() -> None:
 
     info = _device(index=5, name="Speakers", is_default=True)
     source = WasapiLoopbackSource(info, queue_poll_seconds=0.05)
-    source._ensure_started = lambda: None  # type: ignore[method-assign]
+    source.open = lambda: None  # type: ignore[method-assign]
     source._started = True
     source._stream = MagicMock(is_active=MagicMock(return_value=True))
 
@@ -131,7 +132,7 @@ def test_wasapi_source_close_from_other_thread_ends_silent_iteration() -> None:
     """無音でキューが空のままでも、別スレッドからの close で反復が終わる。"""
     info = _device(index=5, name="Speakers", is_default=True)
     source = WasapiLoopbackSource(info, queue_poll_seconds=0.05)
-    source._ensure_started = lambda: None  # type: ignore[method-assign]
+    source.open = lambda: None  # type: ignore[method-assign]
     source._started = True
     source._stream = MagicMock(is_active=MagicMock(return_value=True))
 
@@ -150,7 +151,7 @@ def test_wasapi_source_close_from_other_thread_ends_silent_iteration() -> None:
 def test_wasapi_source_raises_when_stream_stops() -> None:
     info = _device(index=5, name="Speakers", is_default=True)
     source = WasapiLoopbackSource(info, queue_poll_seconds=0.05)
-    source._ensure_started = lambda: None  # type: ignore[method-assign]
+    source.open = lambda: None  # type: ignore[method-assign]
     source._started = True
     source._stream = MagicMock(is_active=MagicMock(return_value=False))
 
@@ -370,3 +371,83 @@ def test_wasapi_source_ends_iteration_when_close_hangs(monkeypatch: pytest.Monke
     release.set()
     closer.join(timeout=2.0)
     assert ended
+
+
+def test_wasapi_source_open_failure_raises_and_releases(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, pa, _stream = _fake_pyaudio()
+    pa.open.side_effect = OSError("device in use")
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"))
+
+    with pytest.raises(FatalStartupError, match="device in use"):
+        source.open()
+    pa.terminate.assert_called_once()
+
+
+def test_wasapi_source_open_wraps_pyaudio_init_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, _pa, _stream = _fake_pyaudio()
+    module.PyAudio.side_effect = OSError("init failed")
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"))
+
+    with pytest.raises(FatalStartupError, match="init failed"):
+        source.open()
+
+
+def test_wasapi_source_keeps_blocks_captured_before_iteration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module, pa, _stream = _fake_pyaudio()
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.05)
+
+    source.open()
+    callback = pa.open.call_args.kwargs["stream_callback"]
+    callback(np.array([1000, -1000], dtype="<i2").tobytes(), 1, None, 0)
+    source.close()
+
+    assert [block.shape for block in source] == [(1, 2)]
+    pa.open.assert_called_once()
+
+
+def test_wasapi_source_open_can_be_interrupted_while_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pa.open が戻らなくても、Ctrl+C で open を抜けられる。後で開けたストリームは閉じる。"""
+    release = threading.Event()
+
+    def _block() -> None:
+        _thread.interrupt_main()
+        release.wait(timeout=10.0)
+
+    module, pa, stream = _fake_pyaudio(on_open=_block)
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.01)
+
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        source.open()
+    assert time.monotonic() - started < 5.0
+
+    source.close()
+    release.set()
+    deadline = time.monotonic() + 2.0
+    while not pa.terminate.called and time.monotonic() < deadline:
+        time.sleep(0.01)
+    stream.close.assert_called_once()
+    pa.terminate.assert_called_once()
+
+
+def test_wasapi_source_opening_thread_lives_until_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[threading.Thread] = []
+    module, _pa, _stream = _fake_pyaudio(on_open=lambda: threads.append(threading.current_thread()))
+    monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.01)
+
+    source.open()
+    assert threads[0] is not threading.current_thread()
+    assert threads[0].is_alive()
+
+    source.close()
+    threads[0].join(timeout=2.0)
+    assert not threads[0].is_alive()

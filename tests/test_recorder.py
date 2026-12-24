@@ -113,6 +113,9 @@ def test_recorder_capture_failure_keeps_file_and_exits_1(tmp_path: Path) -> None
         sample_rate = 16_000
         channels = 1
 
+        def open(self) -> None:
+            pass
+
         def __iter__(self):
             for _ in range(5):
                 yield np.full((1_600, 1), 0.1, dtype=np.float32)
@@ -144,6 +147,9 @@ def test_recorder_write_failure_stops_and_exits_1(tmp_path: Path) -> None:
         def __init__(self) -> None:
             self.blocks = 0
             self.closed = False
+
+        def open(self) -> None:
+            pass
 
         def __iter__(self):
             while not self.closed:
@@ -181,6 +187,9 @@ def test_recorder_stop_while_source_silent_finalizes(tmp_path: Path) -> None:
 
         def __init__(self) -> None:
             self._closed = threading.Event()
+
+        def open(self) -> None:
+            pass
 
         def __iter__(self):
             for _ in range(10):
