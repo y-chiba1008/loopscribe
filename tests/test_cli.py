@@ -594,6 +594,25 @@ def test_transcribe_writes_txt_named_after_input(
     assert "警告" not in result.stdout
 
 
+def test_transcribe_truncated_wav_warns_and_exits_0(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=5.0)
+    # ヘッダ(44バイト)は5秒のまま、データを2秒ぶんにする
+    with wav.open("r+b") as f:
+        f.truncate(44 + 2 * 16_000 * 2)
+    fake = FakeTranscriber([[Segment(start=0.5, end=1.0, text="こんにちは")]])
+    _patch_transcribe(monkeypatch, _FakeSpec(transcriber=fake))
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert result.stdout.count("警告") == 1
+    assert "ヘッダ 00:00:05 / 実際の音声 00:00:02" in result.stdout
+    assert "こんにちは" in (tmp_path / "meeting.txt").read_text(encoding="utf-8")
+
+
 def test_transcribe_output_name_and_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     wav = tmp_path / "meeting.wav"
     _write_wav(wav, seconds=1.0)

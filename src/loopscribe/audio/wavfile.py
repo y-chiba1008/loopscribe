@@ -42,6 +42,7 @@ class WavFileSource:
         except Exception:
             self._wf.close()
             raise
+        self._short_read_seconds: float | None = None
         self._closed = False
         self._lock = threading.Lock()
 
@@ -58,22 +59,35 @@ class WavFileSource:
         """ヘッダから求めた音声長(秒)。"""
         return self._nframes / self._sample_rate
 
+    @property
+    def short_read_seconds(self) -> float | None:
+        """ファイルの終わりまで読んで、ヘッダの長さより短かった場合の、読めた長さ(秒)。
+
+        途中で切れた wav で起きる。それ以外(読み終えていない場合を含む)は None。
+        """
+        return self._short_read_seconds
+
     def open(self) -> None:
         """ファイルは生成時に開いているので、何もしない。"""
 
     def __iter__(self) -> Iterator[NDArray[np.float32]]:
+        frame_bytes = 2 * self._channels
+        read_frames = 0
         while True:
             with self._lock:
                 if self._closed:
                     break
                 raw = self._wf.readframes(self._block_frames)
+            # 途中で切れた wav は末尾が半端になることがあるので、完全なフレームだけを使う
+            raw = raw[: len(raw) - len(raw) % frame_bytes]
             if not raw:
+                if read_frames < self._nframes:
+                    self._short_read_seconds = read_frames / self._sample_rate
                 break
             samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)
             samples /= 32768.0
             frames = samples.size // self._channels
-            if frames * self._channels != samples.size:
-                raise ValueError("WAV のフレーム境界が不正です")
+            read_frames += frames
             yield samples.reshape(frames, self._channels)
 
     def close(self) -> None:

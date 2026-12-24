@@ -94,3 +94,35 @@ def test_wavfile_source_closed_before_iteration_ends_cleanly(tmp_path: Path) -> 
     source.close()
 
     assert list(source) == []
+
+
+@pytest.mark.parametrize(("channels", "cut_bytes"), [(1, 0), (1, 1), (2, 2), (2, 3)])
+def test_wavfile_source_reports_truncated_file(
+    tmp_path: Path, channels: int, cut_bytes: int
+) -> None:
+    """途中で切れた wav は、完全なフレームだけを返して、読めた長さを知らせる。"""
+    path = tmp_path / "cut.wav"
+    rate = 16_000
+    zeros = np.zeros(rate * 5 * channels, dtype=np.float32)
+    _write_pcm16_wav(path, zeros, sample_rate=rate, channels=channels)
+    # ヘッダ(44バイト)は5秒のまま、データを2秒と半端なバイトだけ残す
+    with path.open("r+b") as f:
+        f.truncate(44 + rate * 2 * channels * 2 + cut_bytes)
+
+    source = WavFileSource(path)
+    frames = sum(len(block) for block in source)
+    source.close()
+
+    assert frames == rate * 2
+    assert source.short_read_seconds == pytest.approx(2.0)
+
+
+def test_wavfile_source_complete_file_is_not_short(tmp_path: Path) -> None:
+    path = tmp_path / "full.wav"
+    _write_pcm16_wav(path, np.zeros(16_000, dtype=np.float32), sample_rate=16_000, channels=1)
+
+    source = WavFileSource(path)
+    list(source)
+    source.close()
+
+    assert source.short_read_seconds is None
