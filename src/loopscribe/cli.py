@@ -547,8 +547,22 @@ def run_file_transcription(
                 )
                 code = pipeline.run()
                 interrupted = code == 0 and stop.is_set()
-                if code == 0 and not interrupted:
+                short_seconds = source.short_read_seconds
+                # 途中で切れた wav は、読めた長さまでの進捗のままにする
+                if code == 0 and not interrupted and short_seconds is None:
                     reporter.update(total_seconds, total_seconds)
+
+            if short_seconds is not None:
+                # 時刻の表示は秒未満を切り捨てるので、不足分も示す
+                missing = total_seconds - short_seconds
+                missing_text = f"{missing:.1f}秒" if missing >= 0.1 else "0.1秒未満"
+                warning = warning_text(
+                    "wav がヘッダの長さより短いため、結果が欠けている可能性があります"
+                    f"(ヘッダ {format_duration(total_seconds)} / "
+                    f"実際の音声 {format_duration(short_seconds)} / 不足 {missing_text}): "
+                    f"{input_path}"
+                )
+                print_safely(console, warning, plain=warning.plain)
 
             processed = format_duration(progress.processed_seconds)
             amount = f"処理済み {processed} / 音声 {format_duration(total_seconds)}"
