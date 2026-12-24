@@ -313,9 +313,32 @@ class WasapiLoopbackSource:
         """ストリームを開いて取得を始める。開けなければ FatalStartupError。
 
         反復を始めるまでに取得した音声は、キューに積んでおく。
+        開く処理は別スレッドで行い、呼び出し元は短い間隔で待つ(開く処理が固まっても、
+        Ctrl+C を受け付けられるようにするため)。
         """
         if self._started or self._closed:
             return
+        done = threading.Event()
+        errors: list[BaseException] = []
+
+        def _run() -> None:
+            try:
+                self._open_stream()
+            except BaseException as exc:
+                errors.append(exc)
+                return
+            finally:
+                done.set()
+            # ストリームを開いたスレッド(COM を初期化したスレッド)は、close まで残す
+            self._close_done.wait()
+
+        threading.Thread(target=_run, name="wasapi-open", daemon=True).start()
+        while not done.wait(timeout=self._queue_poll_seconds):
+            pass
+        if errors:
+            raise errors[0]
+
+    def _open_stream(self) -> None:
         pyaudio_mod = _import_pyaudio()
         self._pyaudio_mod = pyaudio_mod
         pa = None
