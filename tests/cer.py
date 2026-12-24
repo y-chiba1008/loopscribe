@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import unicodedata
-from dataclasses import dataclass
 
 
 def normalize_for_cer(text: str) -> str:
@@ -36,10 +35,3 @@ def _levenshtein(a: str, b: str) -> int:
             cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost))
         prev = cur
     return prev[-1]
-
-
-@dataclass(frozen=True)
-class CerScore:
-    cer: float
-    ref_chars: int
-    hyp_chars: int

@@ -59,9 +59,13 @@ import time
 import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import psutil
+
+if TYPE_CHECKING:
+    import numpy as np
+    from faster_whisper import WhisperModel
 
 SAMPLE_RATE = 16_000
 LANGUAGE = "ja"
@@ -343,8 +347,8 @@ class PeakMemory:
 
 
 def transcribe_all(
-    model,  # faster_whisper.WhisperModel (テストではスタブ)
-    audio,  # float32 / 16kHz / モノラル の配列
+    model: WhisperModel,
+    audio: np.ndarray,  # float32 / 16kHz / モノラル
     spans: list[tuple[int, int]],
     *,
     beam_size: int,
@@ -666,7 +670,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print_environment()
 
-    audio = decode_audio(args.audio, sampling_rate=SAMPLE_RATE)
+    # split_stereo を指定しないので、戻り値は1本の配列
+    audio = cast("np.ndarray", decode_audio(args.audio, sampling_rate=SAMPLE_RATE))
     if args.seconds is not None:
         audio = audio[: int(args.seconds * SAMPLE_RATE)]
     audio_sec = len(audio) / SAMPLE_RATE
@@ -720,7 +725,7 @@ def main(argv: list[str] | None = None) -> int:
                     a, b = spans[0]
                     list(
                         model.transcribe(
-                            audio[a:b],  # pyrefly: ignore[bad-argument-type]
+                            audio[a:b],
                             language=LANGUAGE,
                             beam_size=beam,
                             vad_filter=vad,

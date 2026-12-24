@@ -145,7 +145,6 @@ def test_kotoba_transcriber_uses_batched_pipeline(tmp_path: Path) -> None:
         "language": "ja",
         "beam_size": 1,
         "vad_filter": True,
-        "condition_on_previous_text": False,
         "chunk_length": 15,
         "batch_size": 1,
         "without_timestamps": False,
