@@ -21,7 +21,7 @@ from loopscribe.audio.wasapi import OutputDeviceInfo, resolve_device
 from loopscribe.audio.wavfile import WavFileSource
 from loopscribe.cli import _handle_sigint, app, run_file_transcription
 from loopscribe.config import read_raw
-from loopscribe.errors import DeviceNotFoundError, ModelUnavailableError
+from loopscribe.errors import DeviceNotFoundError, FatalStartupError, ModelUnavailableError
 from loopscribe.models.kotoba import KotobaModel
 from loopscribe.models.small import SmallModel
 from loopscribe.transcriber import FakeTranscriber, Segment
@@ -168,6 +168,9 @@ def test_start_opens_loopback_source(monkeypatch: pytest.MonkeyPatch) -> None:
         sample_rate = 48_000
         channels = 2
 
+        def open(self) -> None:
+            pass
+
         def __iter__(self):
             return iter(())
 
@@ -238,6 +241,9 @@ class _EmptySource:
     sample_rate = 16_000
     channels = 1
 
+    def open(self) -> None:
+        pass
+
     def __iter__(self):
         return iter(())
 
@@ -252,8 +258,10 @@ class _FakeSpec:
         self,
         on_ensure: Callable[[], None] | None = None,
         transcriber: FakeTranscriber | None = None,
+        on_load: Callable[[], None] | None = None,
     ) -> None:
         self._on_ensure = on_ensure
+        self._on_load = on_load
         self._transcriber = transcriber or FakeTranscriber()
 
     def ensure(self) -> Path:
@@ -262,6 +270,8 @@ class _FakeSpec:
         return Path("/cache/fake")
 
     def load(self, model_path: Path) -> FakeTranscriber:
+        if self._on_load is not None:
+            self._on_load()
         return self._transcriber
 
 
@@ -665,6 +675,9 @@ def test_run_file_transcription_read_failure_is_not_reported_as_finished(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     class FailingSource(WavFileSource):
+        def open(self) -> None:
+            pass
+
         def __iter__(self):
             yield from super().__iter__()
             raise OSError("read error")
@@ -1072,3 +1085,61 @@ def test_model_load_memory_error_does_not_suggest_deleting(
 
     _assert_startup_error(result, "メモリが足りない")
     assert "削除" not in result.stdout
+
+
+class _UnopenableSource(_EmptySource):
+    def __init__(self) -> None:
+        self.closed = False
+
+    def open(self) -> None:
+        raise FatalStartupError("ループバックストリームを開けませんでした")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("command", ["start", "record"])
+def test_open_failure_exits_1_without_output_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    source = _UnopenableSource()
+    _patch_start(monkeypatch, _FakeSpec())
+    monkeypatch.setattr(
+        "loopscribe.cli._load_wasapi",
+        lambda: SimpleNamespace(open_loopback_source=lambda device: source),
+    )
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, [command, "-o", str(output_dir), "-n", "meeting"])
+
+    _assert_startup_error(result, "開けませんでした", "loopscribe devices")
+    assert "開始します" not in result.stdout
+    assert "終了しました" not in result.stdout
+    assert not list(output_dir.glob("*"))
+    assert source.closed
+
+
+@pytest.mark.parametrize(("command", "suffix"), [("start", ".txt"), ("record", ".wav")])
+def test_source_is_opened_after_loading_model_and_before_creating_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, suffix: str
+) -> None:
+    events: list[str] = []
+    output = tmp_path / f"meeting{suffix}"
+
+    class OrderSource(_EmptySource):
+        def open(self) -> None:
+            events.append(f"open(exists={output.exists()})")
+
+    spec = _FakeSpec(on_load=lambda: events.append("load"))
+    _patch_start(monkeypatch, spec)
+    monkeypatch.setattr(
+        "loopscribe.cli._load_wasapi",
+        lambda: SimpleNamespace(open_loopback_source=lambda device: OrderSource()),
+    )
+
+    result = runner.invoke(app, [command, "-o", str(tmp_path), "-n", "meeting"])
+
+    assert result.exit_code == 0, result.stdout
+    expected = ["load"] if command == "start" else []
+    assert events == [*expected, "open(exists=False)"]
+    assert output.exists()

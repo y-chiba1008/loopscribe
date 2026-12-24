@@ -21,6 +21,9 @@ class _ListSource:
         self._fail = fail
         self.closed = 0
 
+    def open(self) -> None:
+        pass
+
     def __iter__(self):
         yield from self._blocks
         if self._fail:
@@ -103,7 +106,7 @@ def _backlogged_wasapi_source(n_blocks: int) -> WasapiLoopbackSource:
         loopback_channels=1,
     )
     source = WasapiLoopbackSource(info, queue_poll_seconds=0.05)
-    source._ensure_started = lambda: None  # type: ignore[method-assign]
+    source.open = lambda: None  # type: ignore[method-assign]
     source._stream = MagicMock()
     for _ in range(n_blocks):
         source._queue.put(np.zeros(160, dtype="<i2").tobytes())

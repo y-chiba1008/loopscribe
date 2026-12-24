@@ -258,6 +258,20 @@ def _open_loopback_source(console: Console, device: str | None) -> AudioSource:
         raise typer.Exit(1) from exc
 
 
+def _open_source(console: Console, source: AudioSource) -> bool:
+    """音声の取得を始める。開けなければエラーを出して False。
+
+    出力ファイルの作成と開始の表示より前に呼ぶ(開けない場合に、空のファイルを残さないため)。
+    """
+    try:
+        source.open()
+    except Exception as exc:
+        console.print(error_text(exc), soft_wrap=True)
+        console.print("`loopscribe devices` で一覧を確認してください。")
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def _handle_sigint(
     console: Console,
@@ -373,6 +387,9 @@ def run_transcription(
         if loaded is None:
             return 1
         spec, transcriber = loaded
+        # モデルの読み込み中の音声は録らないので、読み込んだ後に開く
+        if not _open_source(console, source):
+            return 1
 
         started_at = datetime.now()
         txt_path = output_path or output_dir / (
@@ -520,38 +537,43 @@ def run_recording(
     """
     stop = stop_event if stop_event is not None else threading.Event()
 
-    started_at = datetime.now()
-    wav_path = output_path or output_dir / (
-        f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{RECORDING_SUFFIX}"
-    )
-    try:
-        if output_path is None:
-            wav_path = resolve_output_path(console, output_dir, wav_path.stem, wav_path.suffix)
-        wav_path.parent.mkdir(parents=True, exist_ok=True)
-        while True:
-            try:
-                writer = WavWriter(wav_path)
-                break
-            except FileExistsError:
-                wav_path = resolve_output_path(
-                    console, wav_path.parent, wav_path.stem, wav_path.suffix
+    # 失敗してどこで抜けても、ソースを閉じる(二重に閉じてもよい)
+    with contextlib.closing(source):
+        if not _open_source(console, source):
+            return 1
+
+        started_at = datetime.now()
+        wav_path = output_path or output_dir / (
+            f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{RECORDING_SUFFIX}"
+        )
+        try:
+            if output_path is None:
+                wav_path = resolve_output_path(console, output_dir, wav_path.stem, wav_path.suffix)
+            wav_path.parent.mkdir(parents=True, exist_ok=True)
+            while True:
+                try:
+                    writer = WavWriter(wav_path)
+                    break
+                except FileExistsError:
+                    wav_path = resolve_output_path(
+                        console, wav_path.parent, wav_path.stem, wav_path.suffix
+                    )
+        except OSError as exc:
+            console.print(error_text(f"wav を作成できません: {exc}"), soft_wrap=True)
+            return 1
+
+        with _handle_sigint(console, stop, first_message="録音を止め、ファイルを確定します..."):
+            console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
+            console.print(Text(f"出力: {wav_path}"), soft_wrap=True)
+
+            with RecordingReporter(console) as reporter:
+                recorder = Recorder(
+                    source, writer, stop_event=stop, console=console, reporter=reporter
                 )
-    except OSError as exc:
-        with contextlib.suppress(Exception):
-            source.close()
-        console.print(error_text(f"wav を作成できません: {exc}"), soft_wrap=True)
-        return 1
-
-    with _handle_sigint(console, stop, first_message="録音を止め、ファイルを確定します..."):
-        console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
-        console.print(Text(f"出力: {wav_path}"), soft_wrap=True)
-
-        with RecordingReporter(console) as reporter:
-            recorder = Recorder(source, writer, stop_event=stop, console=console, reporter=reporter)
-            code = recorder.run()
-        message = f"録音を終了しました: {wav_path}"
-        print_safely(console, Text(message), plain=message)
-        return code
+                code = recorder.run()
+            message = f"録音を終了しました: {wav_path}"
+            print_safely(console, Text(message), plain=message)
+            return code
 
 
 @app.command("download-model")

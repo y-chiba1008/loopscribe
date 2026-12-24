@@ -309,6 +309,9 @@ def test_pipeline_stop_event_ends_capture_and_flushes(tmp_path: Path) -> None:
             self.blocks_yielded = 0
             self.closed = False
 
+        def open(self) -> None:
+            pass
+
         def __iter__(self):
             # 0.1 秒ブロック。数個読んだら stop を立て、pipeline 側で打ち切る
             for i in range(200):
@@ -366,6 +369,9 @@ def test_pipeline_stop_while_source_silent_flushes_and_exits() -> None:
 
         def __init__(self) -> None:
             self._closed = threading.Event()
+
+        def open(self) -> None:
+            pass
 
         def __iter__(self):
             for _ in range(40):
@@ -542,6 +548,9 @@ class _CountingSource:
         self._n_blocks = n_blocks
         self.blocks_yielded = 0
         self._closed = False
+
+    def open(self) -> None:
+        pass
 
     def __iter__(self):
         for _ in range(self._n_blocks):

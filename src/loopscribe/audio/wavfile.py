@@ -58,6 +58,9 @@ class WavFileSource:
         """ヘッダから求めた音声長(秒)。"""
         return self._nframes / self._sample_rate
 
+    def open(self) -> None:
+        """ファイルは生成時に開いているので、何もしない。"""
+
     def __iter__(self) -> Iterator[NDArray[np.float32]]:
         while True:
             with self._lock:

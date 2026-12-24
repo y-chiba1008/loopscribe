@@ -177,7 +177,7 @@ def open_loopback_source(
 ) -> WasapiLoopbackSource:
     """`--device` 指定を解決し、ループバック用 AudioSource を返す。
 
-    ストリームは `__iter__` 開始時に開く(モデル読み込み中に録音しないため)。
+    ストリームはここでは開かず、`open` で開く(モデル読み込み中に録音しないため)。
     """
     devices = list_output_devices()
     info = resolve_device(device, devices)
@@ -239,7 +239,7 @@ class WasapiLoopbackSource:
         return self._device
 
     def __iter__(self) -> Iterator[NDArray[np.float32]]:
-        self._ensure_started()
+        self.open()
         while True:
             try:
                 item = self._queue.get(timeout=self._queue_poll_seconds)
@@ -309,13 +309,18 @@ class WasapiLoopbackSource:
             with contextlib.suppress(Exception):
                 pa.terminate()
 
-    def _ensure_started(self) -> None:
+    def open(self) -> None:
+        """ストリームを開いて取得を始める。開けなければ FatalStartupError。
+
+        反復を始めるまでに取得した音声は、キューに積んでおく。
+        """
         if self._started or self._closed:
             return
         pyaudio_mod = _import_pyaudio()
         self._pyaudio_mod = pyaudio_mod
-        pa = pyaudio_mod.PyAudio()
+        pa = None
         try:
+            pa = pyaudio_mod.PyAudio()
             stream = pa.open(
                 format=pyaudio_mod.paInt16,
                 channels=self._channels,
@@ -326,8 +331,7 @@ class WasapiLoopbackSource:
                 stream_callback=self._callback,
             )
         except Exception as exc:
-            with contextlib.suppress(Exception):
-                pa.terminate()
+            self._release(None, pa)
             raise FatalStartupError(
                 f"ループバックストリームを開けませんでした"
                 f"([{self._device.loopback_index}] {self._device.loopback_name}): {exc}"
