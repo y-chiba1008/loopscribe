@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+import queue
 import sys
 import threading
 import time
 import wave
+from collections.abc import Callable
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
@@ -270,10 +272,14 @@ def test_pipeline_does_not_spin_when_ready_samples_round_down(tmp_path: Path) ->
 
 def test_pipeline_skips_chunk_on_transcriber_error(tmp_path: Path) -> None:
     wav = tmp_path / "c.wav"
-    _write_silence_wav(wav, seconds=4.0)
+    # 7秒: chunk0 [0,4] と chunk1 [3,7]
+    _write_silence_wav(wav, seconds=7.0)
     warnings: list[str] = []
     fake = FakeTranscriber(
-        [[Segment(start=0.1, end=0.2, text="ok")]],
+        [
+            [],  # 1回目の呼び出しは失敗するので、使われない
+            [Segment(start=1.0, end=1.2, text="次のチャンク")],
+        ],
         error_on_call=0,
     )
     stream = StringIO()
@@ -293,68 +299,57 @@ def test_pipeline_skips_chunk_on_transcriber_error(tmp_path: Path) -> None:
         on_warning=warnings.append,
     )
     assert pipeline.run() == 0
-    assert any("スキップ" in w for w in warnings)
-    assert stream.getvalue() == "" or "[00:" not in stream.getvalue()
+    assert len(warnings) == 1
+    assert "スキップ" in warnings[0]
+    assert len(fake.calls) == 2
+    assert "次のチャンク" in stream.getvalue()
+    assert pipeline.progress.processed_seconds == pytest.approx(7.0)
 
 
-def test_pipeline_stop_event_ends_capture_and_flushes(tmp_path: Path) -> None:
-    """stop_event で取得を止め、それまでに溜まった分は処理する。"""
+def test_pipeline_stop_processes_all_backlog_chunks() -> None:
+    """停止の指示で取得を止め、溜まっていた複数チャンクをすべて処理する。"""
     stop = threading.Event()
 
-    class CountingSource:
-        sample_rate = 16_000
-        channels = 1
-
-        def __init__(self) -> None:
-            self.blocks_yielded = 0
-            self.closed = False
-
-        def open(self) -> None:
-            pass
+    class ResumingAfterStopSource(_CountingSource):
+        """10秒分を返し、停止の指示の後も返し続ける(close されたら終える)。"""
 
         def __iter__(self):
-            # 0.1 秒ブロック。数個読んだら stop を立て、pipeline 側で打ち切る
-            for i in range(200):
-                self.blocks_yielded += 1
-                if i >= 5:
-                    stop.set()
-                yield np.zeros((1_600, 1), dtype=np.float32)
-                if self.closed:
-                    break
+            for i, block in enumerate(super().__iter__()):
+                if i == 100:
+                    assert stop.wait(timeout=10.0)
+                yield block
 
-        def close(self) -> None:
-            self.closed = True
-
-    source = CountingSource()
-    fake = FakeTranscriber([])
-    stream = StringIO()
-    console = Console(file=stream, force_terminal=False, width=120, highlight=False)
-    progress = PipelineProgress()
-
-    class CollectSink:
-        def write(self, segment: AbsoluteSegment) -> None:
-            return
-
-        def close(self) -> None:
-            return
-
+    source = ResumingAfterStopSource(200)
+    # 各チャンクの担当範囲に入る位置(チャンク内 1.0秒)の語
+    fake = _GatedTranscriber([[Segment(start=1.0, end=1.2, text=f"チャンク{i}")] for i in range(3)])
+    sink = _ListSink()
     pipeline = TranscriptionPipeline(
         source,
         fake,
-        CollectSink(),
+        sink,
         stop_event=stop,
-        console=console,
+        console=_silent_console(),
         chunk_seconds=4.0,
         overlap_seconds=1.0,
-        min_tail_seconds=0.5,
         wait_timeout=0.05,
-        progress=progress,
+        ui_refresh_seconds=0.05,
     )
-    assert pipeline.run() == 0
-    assert source.closed is True
-    # close されると反復が終わるので、全量よりは少ない
+    runner, result = _start_pipeline(pipeline)
+    try:
+        # チャンク0の推論を止めたまま、10秒分を溜めてから停止する
+        assert fake.called.wait(timeout=5.0)
+        _wait_until(lambda: pipeline.progress.recorded_seconds >= 9.95)
+        stop.set()
+    finally:
+        fake.release.set()
+        runner.join(timeout=5.0)
+    assert not runner.is_alive()
+    assert result == [0]
+    # 停止後は、残りのブロックを読まない
     assert source.blocks_yielded < 200
-    assert progress.recorded_seconds > 0
+    assert len(fake.calls) == 3
+    assert sink.texts == ["チャンク0", "チャンク1", "チャンク2"]
+    assert pipeline.progress.processed_seconds == pytest.approx(pipeline.progress.recorded_seconds)
 
 
 def test_pipeline_stop_while_source_silent_flushes_and_exits() -> None:
@@ -585,12 +580,25 @@ def _start_pipeline(pipeline: TranscriptionPipeline) -> tuple[threading.Thread, 
     return runner, result
 
 
+def _wait_until(condition: Callable[[], bool], *, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert condition()
+
+
 def _silent_console() -> Console:
     return Console(file=StringIO(), force_terminal=False, width=120, highlight=False)
 
 
-def test_pipeline_read_ahead_limits_capture() -> None:
-    """推論に渡していない音声が上限に達したら、取得を待たせる。"""
+@pytest.mark.parametrize("transcribe_start_delay", [0.0, 0.2])
+def test_pipeline_read_ahead_limits_capture(
+    transcribe_start_delay: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """推論に渡していない音声が上限に達したら、取得を待たせる。
+
+    transcribe スレッドの開始が遅れても、上限を超えて読まない。
+    """
     source = _CountingSource(300)
     fake = _GatedTranscriber()
     pipeline = TranscriptionPipeline(
@@ -605,9 +613,18 @@ def test_pipeline_read_ahead_limits_capture() -> None:
         ui_refresh_seconds=0.05,
         read_ahead_seconds=8.0,
     )
+    start = pipeline._transcribe_thread.start
+
+    def _delayed_start() -> None:
+        time.sleep(transcribe_start_delay)
+        start()
+
+    monkeypatch.setattr(pipeline._transcribe_thread, "start", _delayed_start)
     runner, result = _start_pipeline(pipeline)
 
     assert fake.called.wait(timeout=5.0)
+    _wait_until(lambda: source.blocks_yielded >= 120)
+    # 上限を超えて読み進まないことを確かめるために、少し待つ
     time.sleep(0.3)
     # チャンク0(0〜4秒)を推論中。読み込みは 4 + 8 秒で止まる
     assert source.blocks_yielded * 0.1 == pytest.approx(12.0, abs=0.2)
@@ -831,7 +848,7 @@ def test_pipeline_write_failure_stops_and_processes_backlog(
         def close(self) -> None:
             return
 
-    fake = FakeTranscriber(
+    fake = _GatedTranscriber(
         [[Segment(start=0.5, end=0.7, text="一")], [Segment(start=1.0, end=1.2, text="二")]]
     )
     warnings: list[str] = []
@@ -850,7 +867,16 @@ def test_pipeline_write_failure_stops_and_processes_backlog(
         process_backlog_on_stop=process_backlog_on_stop,
         on_warning=warnings.append,
     )
-    assert pipeline.run() == 1
+    runner, result = _start_pipeline(pipeline)
+    try:
+        # 失敗で取得が止まる前に、次のチャンクの分まで取得しておく(先読みの上限の 4 + 8 秒)
+        assert fake.called.wait(timeout=5.0)
+        _wait_until(lambda: pipeline.progress.recorded_seconds >= 11.95)
+    finally:
+        fake.release.set()
+        runner.join(timeout=5.0)
+    assert not runner.is_alive()
+    assert result == [1]
     assert stop.is_set()
     assert failing.writes == 2
     assert lines == ["一", "二"]
@@ -1008,3 +1034,86 @@ def test_pipeline_continues_when_error_message_has_brackets(tmp_path: Path) -> N
     )
     assert pipeline.run() == 0
     assert "[/tmp/x]" in stream.getvalue()
+
+
+def test_pipeline_warns_lag_once_per_multiple() -> None:
+    """遅れが閾値の倍数を超えるたびに、1回だけ警告する。"""
+
+    class FedSource(_CountingSource):
+        """`feed` で指示した秒数だけブロックを返す。"""
+
+        def __init__(self) -> None:
+            super().__init__(0)
+            self._seconds: queue.Queue[float | None] = queue.Queue()
+
+        def feed(self, seconds: float | None) -> None:
+            self._seconds.put(seconds)
+
+        def __iter__(self):
+            while (seconds := self._seconds.get(timeout=10.0)) is not None:
+                yield np.zeros((round(seconds * 16_000), 1), dtype=np.float32)
+
+    class SteppedTranscriber(FakeTranscriber):
+        """`release` を1回解放するまで推論を終えない。"""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = threading.Semaphore(0)
+            self.release = threading.Semaphore(0)
+
+        def transcribe(self, samples: np.ndarray) -> list[Segment]:
+            self.entered.release()
+            assert self.release.acquire(timeout=10.0)
+            return super().transcribe(samples)
+
+    source = FedSource()
+    fake = SteppedTranscriber()
+    warnings: list[str] = []
+    pipeline = TranscriptionPipeline(
+        source,
+        fake,
+        MultiSink([]),
+        stop_event=threading.Event(),
+        console=_silent_console(),
+        chunk_seconds=4.0,
+        overlap_seconds=1.0,
+        lag_warn_seconds=10.0,
+        wait_timeout=0.05,
+        ui_refresh_seconds=0.05,
+        on_warning=warnings.append,
+    )
+    recorded = 0.0
+
+    def _feed_until(total: float) -> None:
+        nonlocal recorded
+        source.feed(total - recorded)
+        recorded = total
+        _wait_until(lambda: pipeline.progress.recorded_seconds >= total - 0.05)
+
+    def _finish_chunk() -> int:
+        """推論中のチャンクを終え、次のチャンクの推論が始まった時点の警告の数を返す。"""
+        fake.release.release()
+        assert fake.entered.acquire(timeout=5.0)
+        return len(warnings)
+
+    runner, result = _start_pipeline(pipeline)
+    try:
+        _feed_until(15.0)
+        assert fake.entered.acquire(timeout=5.0)
+        # チャンクの終端は 4, 7, 10, 13, 16 秒。遅れ = 録音 - 終端
+        assert _finish_chunk() == 1  # 遅れ 11秒: 1倍を超えた
+        assert _finish_chunk() == 1  # 遅れ 8秒: 閾値を下回る
+        _feed_until(25.0)
+        assert _finish_chunk() == 1  # 遅れ 15秒: 1倍は警告済み
+        _feed_until(34.0)
+        assert _finish_chunk() == 2  # 遅れ 21秒: 2倍を超えた
+        _feed_until(58.0)
+        assert _finish_chunk() == 3  # 遅れ 42秒: 一度に複数の倍数を超えても1回
+    finally:
+        source.feed(None)
+        fake.release.release(100)
+        runner.join(timeout=5.0)
+    assert not runner.is_alive()
+    assert result == [0]
+    assert len(warnings) == 3
+    assert all("文字起こしの遅れ" in w for w in warnings)

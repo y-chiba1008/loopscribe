@@ -168,8 +168,9 @@ class TranscriptionPipeline:
         """
         capture = self._capture
         transcribe = self._transcribe_thread
-        capture.start()
+        # 先読みの上限は transcribe スレッドが動いている間だけ効くので、capture より先に開始する
         transcribe.start()
+        capture.start()
         try:
             while capture.is_alive() or transcribe.is_alive():
                 self._refresh_reporter()

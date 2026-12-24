@@ -2,28 +2,38 @@
 
 from __future__ import annotations
 
+import _thread
 import os
 import re
 import signal
 import sys
 import threading
+import tomllib
 import wave
 from collections.abc import Callable
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
 from loopscribe.audio.wasapi import OutputDeviceInfo, resolve_device
 from loopscribe.audio.wavfile import WavFileSource
-from loopscribe.cli import OutputTarget, _handle_sigint, app, run_file_transcription
+from loopscribe.cli import (
+    OutputTarget,
+    _handle_sigint,
+    app,
+    run_file_transcription,
+    run_transcription,
+)
 from loopscribe.config import read_raw
 from loopscribe.errors import DeviceNotFoundError, FatalStartupError, ModelUnavailableError
 from loopscribe.models.kotoba import KotobaModel
 from loopscribe.models.small import SmallModel
+from loopscribe.output import TxtSink
 from loopscribe.transcriber import FakeTranscriber, Segment
 
 runner = CliRunner()
@@ -46,8 +56,9 @@ def _fake_device() -> OutputDeviceInfo:
 def test_version() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    assert "loopscribe" in result.stdout
-    assert "1.1.0" in result.stdout
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    assert f"loopscribe {version}" in result.stdout
 
 
 def test_help_lists_subcommands() -> None:
@@ -845,6 +856,99 @@ def test_handle_sigint_sets_stop_even_if_print_fails(
         signal.raise_signal(signal.SIGINT)
     assert stop.is_set()
     assert interrupt.is_set()
+
+
+class _ForcedExit(BaseException):
+    """`os._exit` の代わりに送出する例外。"""
+
+
+def test_handle_sigint_stops_then_force_exits_and_restores_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1回目は停止の指示だけ、2回目は sink を閉じて130。抜けたら元のハンドラに戻す。"""
+    events: list[str] = []
+
+    def _exit(code: int) -> None:
+        events.append(f"exit {code}")
+        raise _ForcedExit
+
+    monkeypatch.setattr("os._exit", _exit)
+    previous = signal.getsignal(signal.SIGINT)
+    stop = threading.Event()
+    console = Console(file=StringIO())
+    with (
+        pytest.raises(_ForcedExit),
+        _handle_sigint(
+            console, stop, first_message="", on_force_exit=lambda: events.append("close")
+        ),
+    ):
+        signal.raise_signal(signal.SIGINT)
+        assert stop.is_set()
+        assert events == []
+        signal.raise_signal(signal.SIGINT)
+    assert events == ["close", "exit 130"]
+    assert signal.getsignal(signal.SIGINT) == previous
+
+
+@pytest.mark.parametrize("command", ["start", "transcribe"])
+def test_second_sigint_closes_txt_before_exit(
+    command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`start` / `transcribe` の2回目の Ctrl+C は、txt を閉じてから130で終了する。"""
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=2.0)
+    stop = threading.Event()
+    exited = threading.Event()
+    closed: list[Path] = []
+    closed_at_exit: list[tuple[int, list[Path]]] = []
+
+    class InterruptingTranscriber(FakeTranscriber):
+        def transcribe(self, samples: np.ndarray) -> list[Segment]:
+            _thread.interrupt_main(signal.SIGINT)
+            # 1回目の処理を待たずに2回目を送ると、1回にまとめられる
+            assert stop.wait(timeout=5.0)
+            _thread.interrupt_main(signal.SIGINT)
+            exited.wait(timeout=5.0)
+            return []
+
+    original_close = TxtSink.close
+
+    def _close(sink: TxtSink) -> None:
+        closed.append(sink.path)
+        original_close(sink)
+
+    def _exit(code: int) -> None:
+        closed_at_exit.append((code, list(closed)))
+        exited.set()
+        raise _ForcedExit
+
+    monkeypatch.setattr(TxtSink, "close", _close)
+    monkeypatch.setattr("os._exit", _exit)
+    spec = _FakeSpec(transcriber=InterruptingTranscriber())
+    _patch_transcribe(monkeypatch, spec)
+    console = Console(file=StringIO(), force_terminal=False, width=200)
+    out = tmp_path / "meeting.txt"
+    previous = signal.getsignal(signal.SIGINT)
+
+    with pytest.raises(_ForcedExit):
+        if command == "start":
+            run_transcription(
+                WavFileSource(wav),
+                console=console,
+                output_dir=tmp_path,
+                output=OutputTarget(out, out),
+                stop_event=stop,
+            )
+        else:
+            run_file_transcription(
+                WavFileSource(wav),
+                console=console,
+                input_path=wav,
+                output=OutputTarget(out, out),
+                stop_event=stop,
+            )
+    assert closed_at_exit == [(130, [out])]
+    assert signal.getsignal(signal.SIGINT) == previous
 
 
 def test_config_shows_defaults_when_file_missing(config_file: Path) -> None:
