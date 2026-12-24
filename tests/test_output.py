@@ -105,6 +105,11 @@ def test_unique_output_path_adds_number(tmp_path: Path) -> None:
     assert unique_output_path(tmp_path, "meeting", ".txt") == tmp_path / "meeting_3.txt"
 
 
+def test_unique_output_path_skips_dangling_symlink(tmp_path: Path) -> None:
+    (tmp_path / "meeting.txt").symlink_to(tmp_path / "missing")
+    assert unique_output_path(tmp_path, "meeting", ".txt") == tmp_path / "meeting_2.txt"
+
+
 def test_txt_sink_does_not_overwrite(tmp_path: Path) -> None:
     path = tmp_path / "meeting.txt"
     path.write_text("既存", encoding="utf-8")

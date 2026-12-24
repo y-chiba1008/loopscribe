@@ -99,10 +99,13 @@ def normalize_output_name(
 
 
 def unique_output_path(output_dir: Path, stem: str, suffix: str) -> Path:
-    """`output_dir/stem+suffix` を返す。同名のファイルがあれば `_2`、`_3` … を付ける。"""
+    """`output_dir/stem+suffix` を返す。同名のファイルがあれば `_2`、`_3` … を付ける。
+
+    リンク切れのシンボリックリンクも、同名のファイルとみなす(新規作成できないため)。
+    """
     path = output_dir / f"{stem}{suffix}"
     number = 2
-    while path.exists():
+    while path.exists(follow_symlinks=False):
         path = output_dir / f"{stem}_{number}{suffix}"
         number += 1
     return path

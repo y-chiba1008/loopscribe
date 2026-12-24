@@ -454,14 +454,6 @@ def test_wasapi_source_opening_thread_lives_until_close(monkeypatch: pytest.Monk
     assert not threads[0].is_alive()
 
 
-def test_wasapi_source_counts_input_overflow() -> None:
-    source = WasapiLoopbackSource(_device(index=5, name="Speakers"))
-    source._pyaudio_mod = MagicMock(paInputOverflow=0x2)
-    for status in (0, 0x2, 0x4, 0x6):
-        source._callback(b"\x00" * 4, 1, None, status)
-    assert source.overflow_count == 2
-
-
 def test_wasapi_source_keeps_block_when_close_runs_during_empty_check() -> None:
     """キューが空かの確認と同時に close() が走っても、直前のブロックを落とさない。"""
     source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.01)

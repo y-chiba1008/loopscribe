@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -33,11 +33,3 @@ class AudioSource(Protocol):
     def __iter__(self) -> Iterator[NDArray[np.float32]]: ...
 
     def close(self) -> None: ...
-
-
-@runtime_checkable
-class OverflowCounting(Protocol):
-    """入力のオーバーフロー(音声の欠け)を数える AudioSource が、追加で持つ属性。"""
-
-    @property
-    def overflow_count(self) -> int: ...

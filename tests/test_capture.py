@@ -183,34 +183,3 @@ def test_capture_converter_failure_finishes() -> None:
     assert len(warnings) == 1
     assert finished == [True]
     assert source.closed >= 1
-
-
-class _OverflowSource(_ListSource):
-    """ブロックを返すたびに、オーバーフローが1回増えるソース。"""
-
-    overflow_count = 0
-
-    def __iter__(self):
-        for block in super().__iter__():
-            self.overflow_count += 1
-            yield block
-
-
-@pytest.mark.parametrize("fail", [False, True])
-def test_capture_limits_overflow_warnings(fail: bool) -> None:
-    """最初の1回と、終了時の累計だけを警告する。"""
-    warnings: list[str] = []
-    source = _OverflowSource([np.zeros((160, 1), dtype=np.float32)] * 5, fail=fail)
-    capture = AudioCapture(
-        source,
-        lambda _s: None,
-        stop_event=threading.Event(),
-        on_warning=warnings.append,
-        overflow_warn_interval_seconds=3600.0,
-    )
-    _run(capture)
-    overflow = [w for w in warnings if "欠けた" in w]
-    assert len(overflow) == 2
-    assert "累計 1 回" in overflow[0]
-    assert "累計 5 回" in overflow[1]
-    assert capture.failed is fail

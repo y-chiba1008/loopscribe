@@ -224,7 +224,6 @@ class WasapiLoopbackSource:
         self._pa: Any | None = None
         self._stream: Any | None = None
         self._started = False
-        self._overflow_count = 0
 
     @property
     def sample_rate(self) -> int:
@@ -237,11 +236,6 @@ class WasapiLoopbackSource:
     @property
     def device(self) -> OutputDeviceInfo:
         return self._device
-
-    @property
-    def overflow_count(self) -> int:
-        """入力のオーバーフロー(音声の欠け)が通知されたコールバックの回数。"""
-        return self._overflow_count
 
     def __iter__(self) -> Iterator[NDArray[np.float32]]:
         self.open()
@@ -265,8 +259,6 @@ class WasapiLoopbackSource:
 
             if item is _SENTINEL:
                 break
-            if isinstance(item, BaseException):
-                raise RuntimeError(f"音声の取得に失敗しました: {item}") from item
             if not isinstance(item, (bytes, bytearray)):
                 continue
             if not item:
@@ -384,9 +376,7 @@ class WasapiLoopbackSource:
             return (None, 1)  # paComplete 相当のフォールバック
         if self._closed:
             return (None, pyaudio_mod.paComplete)
-        # ここでは数えるだけにし、警告は capture スレッドが出す。切断は is_active 側で検知する。
-        if _status and _status & pyaudio_mod.paInputOverflow:
-            self._overflow_count += 1
+        # WASAPI は _status が常に0で、欠落を検出できない(Issue #86)。切断は is_active で検知する。
         if in_data:
             self._queue.put(in_data)
         return (None, pyaudio_mod.paContinue)
