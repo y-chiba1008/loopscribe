@@ -492,3 +492,26 @@ def test_wasapi_source_keeps_block_when_close_runs_during_empty_check() -> None:
     blocks = list(source)
 
     assert len(blocks) == 1
+
+
+def test_wasapi_source_yields_block_arriving_just_before_stream_stops() -> None:
+    """切断の直前に届いたブロックを返してから、失敗にする。"""
+    source = WasapiLoopbackSource(_device(index=5, name="Speakers"), queue_poll_seconds=0.01)
+    source.open = lambda: None  # type: ignore[method-assign]
+    pcm = np.array([1000, -1000], dtype="<i2").tobytes()
+    checks: list[bool] = []
+
+    def is_active() -> bool:
+        # キューの待ちがタイムアウトした後、停止の確認の直前にブロックが届く
+        if not checks:
+            source._queue.put(pcm)
+        checks.append(True)
+        return False
+
+    source._stream = MagicMock(is_active=is_active)
+
+    blocks: list[np.ndarray] = []
+    with pytest.raises(RuntimeError, match="停止"):
+        blocks.extend(source)
+
+    assert len(blocks) == 1

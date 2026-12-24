@@ -255,7 +255,12 @@ class WasapiLoopbackSource:
                 # (逆の順だと、2つの確認の間に close() が終わった場合に、直前のブロックが落ちる)
                 if (self._close_done.is_set() or self._close_timed_out()) and self._queue.empty():
                     break
-                self._raise_if_stream_failed()
+                try:
+                    self._raise_if_stream_failed()
+                except RuntimeError:
+                    # 停止を確認するまでの間に届いたブロックは、読み切ってから失敗にする
+                    if self._queue.empty():
+                        raise
                 continue
 
             if item is _SENTINEL:
