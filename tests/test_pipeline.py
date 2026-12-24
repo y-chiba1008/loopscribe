@@ -277,7 +277,7 @@ def test_pipeline_skips_chunk_on_transcriber_error(tmp_path: Path) -> None:
     warnings: list[str] = []
     fake = FakeTranscriber(
         [
-            [Segment(start=0.1, end=0.2, text="失敗する分")],
+            [],  # 1回目の呼び出しは失敗するので、使われない
             [Segment(start=1.0, end=1.2, text="次のチャンク")],
         ],
         error_on_call=0,
@@ -303,7 +303,6 @@ def test_pipeline_skips_chunk_on_transcriber_error(tmp_path: Path) -> None:
     assert "スキップ" in warnings[0]
     assert len(fake.calls) == 2
     assert "次のチャンク" in stream.getvalue()
-    assert "失敗する分" not in stream.getvalue()
     assert pipeline.progress.processed_seconds == pytest.approx(7.0)
 
 
@@ -1055,7 +1054,7 @@ def test_pipeline_warns_lag_once_per_multiple() -> None:
                 yield np.zeros((round(seconds * 16_000), 1), dtype=np.float32)
 
     class SteppedTranscriber(FakeTranscriber):
-        """`step` するまで推論を終えない。"""
+        """`release` を1回解放するまで推論を終えない。"""
 
         def __init__(self) -> None:
             super().__init__()

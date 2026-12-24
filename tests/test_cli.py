@@ -15,6 +15,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
@@ -877,7 +878,7 @@ def test_second_sigint_closes_txt_before_exit(
     closed_at_exit: list[tuple[int, list[Path]]] = []
 
     class InterruptingTranscriber(FakeTranscriber):
-        def transcribe(self, samples):
+        def transcribe(self, samples: np.ndarray) -> list[Segment]:
             _thread.interrupt_main(signal.SIGINT)
             # 1回目の処理を待たずに2回目を送ると、1回にまとめられる
             assert stop.wait(timeout=5.0)
