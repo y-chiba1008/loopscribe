@@ -10,6 +10,9 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+# 長さが確定しないまま書かれた wav(パイプへの出力など)の、data チャンクのサイズの仮の値
+_UNKNOWN_DATA_SIZE = 0xFFFFFFFF
+
 
 class WavFileSource:
     """PCM WAV をブロック単位で読む AudioSource。
@@ -64,6 +67,7 @@ class WavFileSource:
         """ファイルの終わりまで読んで、ヘッダの長さより短かった場合の、読めた長さ(秒)。
 
         途中で切れた wav で起きる。それ以外(読み終えていない場合を含む)は None。
+        ヘッダの長さが仮の値の場合は、欠けたかを判断できないので None。
         """
         return self._short_read_seconds
 
@@ -81,7 +85,8 @@ class WavFileSource:
             # 途中で切れた wav は末尾が半端になることがあるので、完全なフレームだけを使う
             raw = raw[: len(raw) - len(raw) % frame_bytes]
             if not raw:
-                if read_frames < self._nframes:
+                length_known = self._nframes != _UNKNOWN_DATA_SIZE // frame_bytes
+                if length_known and read_frames < self._nframes:
                     self._short_read_seconds = read_frames / self._sample_rate
                 break
             samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)

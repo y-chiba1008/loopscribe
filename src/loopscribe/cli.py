@@ -553,10 +553,14 @@ def run_file_transcription(
                     reporter.update(total_seconds, total_seconds)
 
             if short_seconds is not None:
+                # 時刻の表示は秒未満を切り捨てるので、不足分も示す
+                missing = total_seconds - short_seconds
+                missing_text = f"{missing:.1f}秒" if missing >= 0.1 else "0.1秒未満"
                 warning = warning_text(
                     "wav がヘッダの長さより短いため、結果が欠けている可能性があります"
                     f"(ヘッダ {format_duration(total_seconds)} / "
-                    f"実際の音声 {format_duration(short_seconds)}): {input_path}"
+                    f"実際の音声 {format_duration(short_seconds)} / 不足 {missing_text}): "
+                    f"{input_path}"
                 )
                 print_safely(console, warning, plain=warning.plain)
 

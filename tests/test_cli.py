@@ -609,7 +609,7 @@ def test_transcribe_truncated_wav_warns_and_exits_0(
 
     assert result.exit_code == 0
     assert result.stdout.count("警告") == 1
-    assert "ヘッダ 00:00:05 / 実際の音声 00:00:02" in result.stdout
+    assert "ヘッダ 00:00:05 / 実際の音声 00:00:02 / 不足 3.0秒" in result.stdout
     assert "こんにちは" in (tmp_path / "meeting.txt").read_text(encoding="utf-8")
 
 

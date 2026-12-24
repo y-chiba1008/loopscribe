@@ -126,3 +126,21 @@ def test_wavfile_source_complete_file_is_not_short(tmp_path: Path) -> None:
     source.close()
 
     assert source.short_read_seconds is None
+
+
+def test_wavfile_source_unknown_length_is_not_short(tmp_path: Path) -> None:
+    """data チャンクのサイズが仮の値なら、短いとは扱わない。"""
+    path = tmp_path / "piped.wav"
+    _write_pcm16_wav(path, np.zeros(16_000, dtype=np.float32), sample_rate=16_000, channels=1)
+    # RIFF(4〜8バイト目)と data(40〜44バイト目)のサイズを仮の値にする
+    with path.open("r+b") as f:
+        for offset in (4, 40):
+            f.seek(offset)
+            f.write(b"\xff\xff\xff\xff")
+
+    source = WavFileSource(path)
+    frames = sum(len(block) for block in source)
+    source.close()
+
+    assert frames == 16_000
+    assert source.short_read_seconds is None
