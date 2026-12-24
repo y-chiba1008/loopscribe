@@ -114,6 +114,7 @@ class KotobaTranscriber:
             beam_size=self._beam_size,
             # VADでクリップに区切るので、オフにしない
             vad_filter=True,
+            # condition_on_previous_text は、ライブラリが False に固定するので渡さない
             chunk_length=self._clip_seconds,
             batch_size=self._batch_size,
             without_timestamps=self._without_timestamps,
