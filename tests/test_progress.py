@@ -165,3 +165,14 @@ def test_reporter_keeps_updating_after_first_render_fails(
 
     with reporter:
         assert reporter._task_id is not None
+
+
+@pytest.mark.parametrize(("total_seconds", "width"), [(None, 56), (None, 50), (7200.0, 40)])
+def test_progress_percentage_is_not_truncated_on_narrow_console(
+    total_seconds: float | None, width: int
+) -> None:
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=True, width=width, highlight=False)
+    with ProgressReporter(console, enabled=True, total_seconds=total_seconds) as reporter:
+        reporter.update(7170.0, 7200.0)
+    assert "99%" in stream.getvalue()

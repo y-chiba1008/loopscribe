@@ -17,6 +17,7 @@ from rich.progress import (
     TextColumn,
 )
 from rich.status import Status
+from rich.table import Column
 from rich.text import Text
 
 from loopscribe.constants import UI_REFRESH_SECONDS
@@ -52,6 +53,10 @@ def floored_percentage(completed: float, total: float) -> int:
 
 class _FlooredPercentageColumn(ProgressColumn):
     """切り捨てた割合を表示する列(rich の `TaskProgressColumn` は四捨五入する)。"""
+
+    def __init__(self) -> None:
+        # 幅が狭くても、割合を省略させない
+        super().__init__(table_column=Column(no_wrap=True))
 
     def render(self, task: Task) -> Text:
         percent = floored_percentage(task.completed, task.total or 0.0)

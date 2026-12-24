@@ -577,15 +577,12 @@ def run_file_transcription(
                 code = pipeline.run()
                 interrupted = code == 0 and stop.is_set()
                 short_seconds = source.short_read_seconds
-                if code == 0 and not interrupted:
-                    if short_seconds is None:
-                        reporter.update(total_seconds, total_seconds)
-                    else:
-                        # 途中で切れた wav は、読めた長さまでの進捗にする。リサンプル後の長さは
-                        # 丸めでヘッダの長さに届くことがあるので、読めた長さを上限にする
-                        reporter.update(
-                            min(progress.processed_seconds, short_seconds), total_seconds
-                        )
+                if short_seconds is not None:
+                    # 途中で切れた wav は、中断や失敗で終わる場合も、読めた長さを上限にする。
+                    # リサンプル後の長さは、丸めでヘッダの長さに届くことがある
+                    reporter.update(min(progress.processed_seconds, short_seconds), total_seconds)
+                elif code == 0 and not interrupted:
+                    reporter.update(total_seconds, total_seconds)
 
             if short_seconds is not None:
                 # 時刻の表示は秒未満を切り捨てるので、不足分も示す

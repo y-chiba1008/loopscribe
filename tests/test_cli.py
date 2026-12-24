@@ -1487,3 +1487,38 @@ def test_transcribe_slightly_truncated_wav_does_not_show_100_percent(
     assert percentages
     # 途中の描画は別として、残る最後の表示が100%でないこと
     assert percentages[-1] == "99"
+
+
+@pytest.mark.parametrize(("cause", "exit_code"), [("interrupt", 130), ("write_failure", 1)])
+def test_transcribe_truncated_wav_stopped_midway_does_not_show_100_percent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str, exit_code: int
+) -> None:
+    """最後のチャンクの推論中の Ctrl+C や出力の失敗でも、欠けがあれば100%にしない。"""
+    wav = tmp_path / "meeting.wav"
+    _write_wav(wav, seconds=5.0, sample_rate=48_000)
+    with wav.open("r+b") as f:
+        f.truncate(44 + (5 * 48_000 - 1) * 2)
+
+    class _Transcriber(FakeTranscriber):
+        def transcribe(self, samples: np.ndarray) -> list[Segment]:
+            if cause == "interrupt":
+                _thread.interrupt_main()
+                # main スレッドがシグナルを処理するのを待つ
+                threading.Event().wait(0.5)
+            return [Segment(start=0.5, end=1.0, text="こんにちは")]
+
+    def _fail_write(_self: TxtSink, _segment: object) -> None:
+        raise OSError("disk full")
+
+    if cause == "write_failure":
+        monkeypatch.setattr(TxtSink, "write", _fail_write)
+    _patch_transcribe(monkeypatch, _FakeSpec(transcriber=_Transcriber()))
+    console_output = StringIO()
+    console = Console(file=console_output, force_terminal=True, width=120, highlight=False)
+    monkeypatch.setattr("loopscribe.cli._make_console", lambda: console)
+
+    result = runner.invoke(app, ["transcribe", str(wav), "-o", str(tmp_path)])
+
+    assert result.exit_code == exit_code
+    output = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", console_output.getvalue())
+    assert re.findall(r"(\d+)%", output)[-1] == "99"
