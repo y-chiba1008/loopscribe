@@ -26,7 +26,7 @@ GPU不要・従量課金なし。音声は外部に送信されません(通信�
 ```powershell
 # Windows側で実行
 uv tool install git+https://github.com/y-chiba1008/loopscribe
-loopscribe download-model   # 省略可。未取得なら start 時に自動で取得される
+loopscribe download-model   # 省略可。未取得なら start / transcribe 時に自動で取得される
 loopscribe download-model --model kotoba   # kotoba-whisper を使う場合(約1.5GB)
 ```
 
@@ -82,6 +82,7 @@ uv sync                  # 依存を取得(WSLでも可。Windows専用のpyaudi
 uv run pytest            # 通常のテスト(実モデルを使う slow は除外)
 uv run pytest -m slow    # 実モデルを使うテスト(重い)
 uv run ruff check . && uv run ruff format --check .
+uv run pyrefly check     # 型チェック
 ```
 
 開発は **WSL2、音声取得の最終確認だけWindows** という進め方を想定しています。

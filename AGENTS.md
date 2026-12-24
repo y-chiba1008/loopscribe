@@ -16,6 +16,7 @@ faster-whisper(CPU / int8)+ Whisper `small`(`--model kotoba` で kotoba-whisper 
 2. **Python 3.13以降**。
 3. **文字起こしの遅れは無制限に許容する。未処理の音声は破棄しない**(メモリに保持する)。
    バッファ上限による破棄や、欠落マーカーの出力は、初期版では実装しない。
+   例外は `transcribe` を Ctrl+C で中断した場合で、残りの音声は処理しない(入力の wav は残る。設計資料 §6.10)。
 4. **警告のみの方針**: 実行中に続行可能な問題は警告を出して継続する。
    ただし起動時の致命的な状況(デバイス未検出、モデル取得不可)は、エラーメッセージを出して終了コード1で終了する。
    実行中にデバイスの切断などで取得ストリームが失敗した場合は、警告を出して録音を停止し、
@@ -65,6 +66,10 @@ src/loopscribe/
 └── progress.py       # プログレスバー(rich)。record の録音時間・ファイルサイズの表示
 scripts/bench_models.py          # モデル検証用(単体で動く。PEP 723)
 scripts/prepare_bench_audio.py   # 検証用wavの作成(ReazonSpeech。生成物は scripts/data/ で gitignore)
+scripts/ignore_datas.txt         # prepare_bench_audio.py で使わない発話の一覧
+scripts/prepare_jsut_audio.py    # 検証用wavの作成(ローカルの JSUT コーパス)
+scripts/eval_boundary.py         # チャンクの境目での取りこぼしの集計
+scripts/compare_boundary_rules.py  # チャンクの境目の担当を決める規則の比較
 tests/
 ```
 
@@ -83,7 +88,7 @@ tests/
 - **設定値は引数で受け取り、既定値として定数を使う**。関数やクラスが `constants` をグローバルに直接参照すると、
   テストでチャンク長を変えられない。
 - 表示は **richの単一のConsole** に統一する(ログ・警告・本文・プログレスバーを同じConsole経由にして、表示を崩さない)。
-  標準出力がTTYでない場合は、プログレスバーを無効にして、本文だけを出す。
+  標準出力がTTYでない場合は、プログレスバーを無効にする(開始・終了などの案内と警告は、本文と一緒に出す)。
 - 起動時に `sys.stdout.reconfigure(encoding="utf-8")` を行う。ファイルもUTF-8で書く。
 - txtは1セグメントごとにflushする(クラッシュしても失われないように)。
 - **Ctrl+Cの扱い**: メインスレッドはタイムアウト付きの待機(`join(timeout=...)`)を短い間隔で繰り返すループにし、
