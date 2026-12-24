@@ -23,7 +23,7 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
-from loopscribe.audio.source import AudioSource
+from loopscribe.audio.source import AudioSource, LoopbackSource
 from loopscribe.audio.wavfile import WavFileSource
 from loopscribe.config import (
     DEFAULT_MODEL_KEY,
@@ -302,11 +302,11 @@ def _resolve_named_output(
     return _resolve_writable_output(console, output_dir, stem, suffix)
 
 
-def _open_loopback_source(console: Console, device: str | None) -> AudioSource:
-    """WASAPI ループバックの取得を開く。失敗したら終了コード1。"""
+def _open_loopback_source(console: Console, device: str | None) -> LoopbackSource:
+    """WASAPI ループバックの取得元を作り、デバイスの選択の警告を出す。失敗したら終了コード1。"""
     try:
         wasapi = _load_wasapi()
-        return wasapi.open_loopback_source(device)
+        source = wasapi.open_loopback_source(device)
     except FatalStartupError as exc:
         console.print(error_text(exc), soft_wrap=True)
         if "デバイス" in str(exc):
@@ -316,6 +316,15 @@ def _open_loopback_source(console: Console, device: str | None) -> AudioSource:
         console.print(error_text(f"音声デバイスの開始に失敗しました: {exc}"), soft_wrap=True)
         console.print("`loopscribe devices` で一覧を確認してください。")
         raise typer.Exit(1) from exc
+    for message in source.warnings:
+        console.print(warning_text(message), soft_wrap=True)
+    return source
+
+
+def _print_device(console: Console, device_label: str | None) -> None:
+    if device_label is not None:
+        # デバイス名の角括弧などを、書式として解釈させない
+        console.print(Text(f"デバイス: {device_label}"), soft_wrap=True)
 
 
 def _open_source(console: Console, source: AudioSource) -> bool:
@@ -413,6 +422,7 @@ def run_transcription(
     output_dir: Path,
     model_name: str = DEFAULT_MODEL,
     output: OutputTarget | None = None,
+    device_label: str | None = None,
     stop_event: threading.Event | None = None,
 ) -> int:
     """システム音声の AudioSource から文字起こしを実行する(`start`)。
@@ -457,6 +467,7 @@ def run_transcription(
             ),
         ):
             console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
+            _print_device(console, device_label)
             console.print(Text(f"出力: {txt_path}"), soft_wrap=True)
 
             progress = PipelineProgress()
@@ -585,6 +596,7 @@ def run_recording(
     console: Console,
     output_dir: Path,
     output: OutputTarget | None = None,
+    device_label: str | None = None,
     stop_event: threading.Event | None = None,
 ) -> int:
     """AudioSource を wav に録音する。
@@ -613,6 +625,7 @@ def run_recording(
 
         with _handle_sigint(console, stop, first_message="録音を止め、ファイルを確定します..."):
             console.print(f"録音を開始します ({started_at.strftime('%Y-%m-%d %H:%M:%S')})")
+            _print_device(console, device_label)
             console.print(Text(f"出力: {wav_path}"), soft_wrap=True)
 
             with RecordingReporter(console) as reporter:
@@ -736,6 +749,7 @@ def start_cmd(
         output_dir=output_dir,
         model_name=model_name,
         output=output,
+        device_label=source.device_label,
     )
     raise typer.Exit(code)
 
@@ -815,5 +829,11 @@ def record_cmd(
     _require_windows(console)
     output = _resolve_named_output(console, output_dir, output_name, RECORDING_SUFFIX)
     source = _open_loopback_source(console, device)
-    code = run_recording(source, console=console, output_dir=output_dir, output=output)
+    code = run_recording(
+        source,
+        console=console,
+        output_dir=output_dir,
+        output=output,
+        device_label=source.device_label,
+    )
     raise typer.Exit(code)

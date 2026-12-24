@@ -167,6 +167,8 @@ def test_start_opens_loopback_source(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSource:
         sample_rate = 48_000
         channels = 2
+        device_label = "[5] Speakers"
+        warnings = ()
 
         def open(self) -> None:
             pass
@@ -184,7 +186,9 @@ def test_start_opens_loopback_source(monkeypatch: pytest.MonkeyPatch) -> None:
     models: list[str] = []
     monkeypatch.setattr(
         "loopscribe.cli.run_transcription",
-        lambda source, console, output_dir, model_name, output: models.append(model_name) or 0,
+        lambda source, console, output_dir, model_name, output, device_label: (
+            models.append(model_name) or 0
+        ),
     )
 
     result = runner.invoke(app, ["start", "--device", "Speakers"])
@@ -240,6 +244,8 @@ def test_rejects_windows_invalid_output_name_before_opening_device(
 class _EmptySource:
     sample_rate = 16_000
     channels = 1
+    device_label = "[5] Speakers"
+    warnings: tuple[str, ...] = ()
 
     def open(self) -> None:
         pass
@@ -900,7 +906,9 @@ def test_start_uses_config_default_model(
     models: list[str] = []
     monkeypatch.setattr(
         "loopscribe.cli.run_transcription",
-        lambda source, console, output_dir, model_name, output: models.append(model_name) or 0,
+        lambda source, console, output_dir, model_name, output, device_label: (
+            models.append(model_name) or 0
+        ),
     )
     runner.invoke(app, ["config", "default-model=kotoba"])
 
@@ -923,7 +931,9 @@ def test_start_warns_and_uses_small_when_config_is_invalid(
     models: list[str] = []
     monkeypatch.setattr(
         "loopscribe.cli.run_transcription",
-        lambda source, console, output_dir, model_name, output: models.append(model_name) or 0,
+        lambda source, console, output_dir, model_name, output, device_label: (
+            models.append(model_name) or 0
+        ),
     )
     config_file.write_text('default-model = "large"\n', encoding="utf-8")
 
@@ -1267,3 +1277,25 @@ def test_source_is_opened_after_loading_model_and_before_creating_file(
     expected = ["load"] if command == "start" else []
     assert events == [*expected, "open(exists=False)"]
     assert output.exists()
+
+
+@pytest.mark.parametrize("command", ["start", "record"])
+def test_shows_device_name_and_selection_warnings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    class WarningSource(_EmptySource):
+        device_label = "[5] Speakers [usb]"
+        warnings = ("区別できません",)
+
+    _patch_start(monkeypatch, _FakeSpec())
+    monkeypatch.setattr(
+        "loopscribe.cli._load_wasapi",
+        lambda: SimpleNamespace(open_loopback_source=lambda device: WarningSource()),
+    )
+
+    result = runner.invoke(app, [command, "-o", str(tmp_path)])
+
+    assert result.exit_code == 0, result.stdout
+    assert "区別できません" in result.stdout
+    started = result.stdout.index("録音を開始します")
+    assert result.stdout.index("デバイス: [5] Speakers [usb]") > started

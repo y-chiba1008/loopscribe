@@ -146,6 +146,35 @@ def resolve_device(
     return matches[0]
 
 
+def _selection_warnings(
+    selector: str | None,
+    devices: Sequence[OutputDeviceInfo],
+    selected: OutputDeviceInfo,
+) -> tuple[str, ...]:
+    """`resolve_device` の結果が、指定や既定と違うかもしれない場合の警告文を作る。"""
+    warnings: list[str] = []
+    if (selector is None or selector.strip() == "") and not selected.is_default:
+        warnings.append(
+            "既定の出力デバイスが見つからないため、"
+            f"先頭の [{selected.index}] {selected.name} を使います。"
+        )
+    # ループバックは名前で対応付けるので、同名のデバイスは同じループバックになる。
+    # 一覧の順序での対応付けは、正しい保証がないのでしない
+    others = [
+        d
+        for d in devices
+        if d.index != selected.index
+        and (d.name == selected.name or d.loopback_index == selected.loopback_index)
+    ]
+    if others:
+        listed = ", ".join(f"[{d.index}] {d.name}" for d in others)
+        warnings.append(
+            f"[{selected.index}] {selected.name} は、{listed} と区別できません。"
+            "対象と違うデバイスを録音する可能性があります。"
+        )
+    return tuple(warnings)
+
+
 def print_device_list(
     devices: Sequence[OutputDeviceInfo],
     *,
@@ -181,7 +210,13 @@ def open_loopback_source(
     """
     devices = list_output_devices()
     info = resolve_device(device, devices)
-    return WasapiLoopbackSource(info, frames_per_buffer=frames_per_buffer)
+    return WasapiLoopbackSource(
+        info,
+        frames_per_buffer=frames_per_buffer,
+        warnings=_selection_warnings(device, devices, info),
+        # 指定が無く既定を選んだ場合だけ、開く直前にも既定のままかを確かめる
+        require_default=(device is None or device.strip() == "") and info.is_default,
+    )
 
 
 class WasapiLoopbackSource:
@@ -198,6 +233,8 @@ class WasapiLoopbackSource:
         frames_per_buffer: int = WASAPI_FRAMES_PER_BUFFER,
         queue_poll_seconds: float = WASAPI_QUEUE_POLL_SECONDS,
         close_timeout_seconds: float = WASAPI_CLOSE_TIMEOUT_SECONDS,
+        warnings: tuple[str, ...] = (),
+        require_default: bool = False,
     ) -> None:
         if frames_per_buffer <= 0:
             raise ValueError("frames_per_buffer は 1 以上であること")
@@ -208,6 +245,8 @@ class WasapiLoopbackSource:
                 f"ループバックデバイスのチャンネル数が不正です: {device.loopback_name}"
             )
         self._device = device
+        self._warnings = warnings
+        self._require_default = require_default
         self._frames_per_buffer = frames_per_buffer
         self._queue_poll_seconds = queue_poll_seconds
         self._close_timeout_seconds = close_timeout_seconds
@@ -236,6 +275,14 @@ class WasapiLoopbackSource:
     @property
     def device(self) -> OutputDeviceInfo:
         return self._device
+
+    @property
+    def device_label(self) -> str:
+        return f"[{self._device.index}] {self._device.name}"
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        return self._warnings
 
     def __iter__(self) -> Iterator[NDArray[np.float32]]:
         self.open()
@@ -339,6 +386,9 @@ class WasapiLoopbackSource:
         pa = None
         try:
             pa = pyaudio_mod.PyAudio()
+            self._check_device_unchanged(pa)
+            if self._require_default:
+                self._check_default_unchanged(pyaudio_mod, pa)
             stream = pa.open(
                 format=pyaudio_mod.paInt16,
                 channels=self._channels,
@@ -348,6 +398,9 @@ class WasapiLoopbackSource:
                 input_device_index=self._device.loopback_index,
                 stream_callback=self._callback,
             )
+        except FatalStartupError:
+            self._release(None, pa)
+            raise
         except Exception as exc:
             self._release(None, pa)
             raise FatalStartupError(
@@ -363,6 +416,46 @@ class WasapiLoopbackSource:
                 self._started = True
                 return
         self._release(stream, pa)
+
+    def _check_device_unchanged(self, pa: Any) -> None:
+        """開く番号のデバイスが、選んだときと同じ名前かを確かめる。違えば FatalStartupError。
+
+        番号はモデルの読み込み前に決めるので、その間の機器の抜き差しでずれることがある。
+        """
+        index = self._device.loopback_index
+        expected = self._device.loopback_name
+        try:
+            actual = str(pa.get_device_info_by_index(index)["name"])
+        except OSError as exc:
+            raise FatalStartupError(
+                f"{self.device_label} のループバックの番号 {index}({expected})が見つかりません。"
+                f"機器の構成が変わった可能性があります: {exc}"
+            ) from exc
+        if actual != expected:
+            raise FatalStartupError(
+                f"{self.device_label} のループバックの番号 {index} が、"
+                f"{expected} から {actual} に変わっています。"
+                "機器の構成が変わった可能性があります。"
+            )
+
+    def _check_default_unchanged(self, pyaudio_mod: Any, pa: Any) -> None:
+        """既定の出力デバイスが、選んだときのままかを確かめる。違えば FatalStartupError。
+
+        番号はずれることがあるので、名前で比べる。
+        """
+        index = int(_wasapi_host_api(pyaudio_mod, pa)["defaultOutputDevice"])
+        try:
+            actual = str(pa.get_device_info_by_index(index)["name"])
+        except OSError as exc:
+            raise FatalStartupError(
+                f"既定の出力デバイスが {self.device_label} ではなくなりました。"
+                f"もう一度実行してください: {exc}"
+            ) from exc
+        if actual != self._device.name:
+            raise FatalStartupError(
+                f"既定の出力デバイスが {self.device_label} から {actual} に変わっています。"
+                "もう一度実行してください。"
+            )
 
     def _callback(
         self,
