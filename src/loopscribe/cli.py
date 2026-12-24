@@ -13,6 +13,7 @@ import sys
 import threading
 import wave
 from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -195,6 +196,40 @@ def resolve_output_path(console: Console, output_dir: Path, stem: str, suffix: s
     return path
 
 
+@dataclass(frozen=True)
+class OutputTarget:
+    """出力ファイルの作成先。
+
+    `requested` は連番を付ける前のパス、`path` は連番を付けて、作成する予定のパス。
+    """
+
+    requested: Path
+    path: Path
+
+
+def _resolve_target(console: Console, requested: Path) -> OutputTarget:
+    """`requested` と同名のファイルがあれば連番を付けて、作成先を決める。"""
+    path = resolve_output_path(console, requested.parent, requested.stem, requested.suffix)
+    return OutputTarget(requested, path)
+
+
+def _create_output_file[T](
+    console: Console, target: OutputTarget, create: Callable[[Path], T]
+) -> tuple[T, Path]:
+    """`create` で出力ファイルを新規作成し、作ったものとパスを返す。
+
+    `create` は、ファイルが既にあれば `FileExistsError` を出すこと。
+    作成先を決めた後に同名のファイルが作られていたら、元の名前から連番を付け直す。
+    """
+    path = target.path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        try:
+            return create(path), path
+        except FileExistsError:
+            path = _resolve_target(console, target.requested).path
+
+
 def _output_error_text(path: Path, exc: OSError) -> Text:
     return error_text(f"出力先に書き込めません: {path}: {exc}")
 
@@ -207,21 +242,25 @@ def _check_writable(console: Console, path: Path) -> None:
         )
 
 
-def _resolve_writable_output(console: Console, output_dir: Path, stem: str, suffix: str) -> Path:
+def _resolve_writable_output(
+    console: Console, output_dir: Path, stem: str, suffix: str
+) -> OutputTarget:
     """出力先を決めて、書き込めることを確かめる。書き込めなければ終了コード1。"""
-    path = output_dir / f"{stem}{suffix}"
+    requested = output_dir / f"{stem}{suffix}"
+    path = requested
     try:
-        path = resolve_output_path(console, output_dir, stem, suffix)
+        target = _resolve_target(console, requested)
+        path = target.path
         _check_writable(console, path)
     except OSError as exc:
         console.print(_output_error_text(path, exc), soft_wrap=True)
         raise typer.Exit(1) from exc
-    return path
+    return target
 
 
 def _resolve_named_output(
     console: Console, output_dir: Path, output_name: str | None, suffix: str
-) -> Path | None:
+) -> OutputTarget | None:
     """`-n` の名前を検査し、出力先を決める。不正な名前や書き込めない出力先は終了コード1。
 
     未指定なら、書き込めることだけを確かめて None を返す(名前は開始時刻から後で作る)。
@@ -346,37 +385,18 @@ def _load_transcriber(console: Console, model_name: str) -> tuple[ModelSpec, Tra
     return spec, transcriber
 
 
-def _open_txt_sink(
-    console: Console,
-    txt_path: Path,
-    *,
-    started_at: datetime,
-    model_name: str,
-    input_name: str | None = None,
-) -> TxtSink:
-    """txt を新規作成する。モデルの読み込み中に同名のファイルが作られていたら、連番を付け直す。"""
-    txt_path.parent.mkdir(parents=True, exist_ok=True)
-    while True:
-        try:
-            return TxtSink(
-                txt_path, started_at=started_at, model_name=model_name, input_name=input_name
-            )
-        except FileExistsError:
-            txt_path = resolve_output_path(console, txt_path.parent, txt_path.stem, txt_path.suffix)
-
-
 def run_transcription(
     source: AudioSource,
     *,
     console: Console,
     output_dir: Path,
     model_name: str = DEFAULT_MODEL,
-    output_path: Path | None = None,
+    output: OutputTarget | None = None,
     stop_event: threading.Event | None = None,
 ) -> int:
     """システム音声の AudioSource から文字起こしを実行する(`start`)。
 
-    `output_path` は `resolve_output_path` で決めた txt のパス。
+    `output` は起動時に決めた txt の作成先。
     未指定なら、開始時刻から `OUTPUT_NAME_FORMAT` で作り、`output_dir` に置く。
     """
     stop = stop_event if stop_event is not None else threading.Event()
@@ -392,19 +412,20 @@ def run_transcription(
             return 1
 
         started_at = datetime.now()
-        txt_path = output_path or output_dir / (
+        default_path = output_dir / (
             f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{TRANSCRIPT_SUFFIX}"
         )
         try:
-            if output_path is None:
-                txt_path = resolve_output_path(console, output_dir, txt_path.stem, txt_path.suffix)
-            txt_sink = _open_txt_sink(
-                console, txt_path, started_at=started_at, model_name=spec.repo_id
+            target = output or _resolve_target(console, default_path)
+            txt_sink, txt_path = _create_output_file(
+                console,
+                target,
+                lambda path: TxtSink(path, started_at=started_at, model_name=spec.repo_id),
             )
         except OSError as exc:
-            console.print(_output_error_text(txt_path, exc), soft_wrap=True)
+            path = output.path if output else default_path
+            console.print(_output_error_text(path, exc), soft_wrap=True)
             return 1
-        txt_path = txt_sink.path
 
         sink = MultiSink([ConsoleSink(console), txt_sink])
         with (
@@ -438,7 +459,7 @@ def run_file_transcription(
     *,
     console: Console,
     input_path: Path,
-    output_path: Path,
+    output: OutputTarget,
     model_name: str = DEFAULT_MODEL,
     stop_event: threading.Event | None = None,
 ) -> int:
@@ -458,15 +479,18 @@ def run_file_transcription(
 
         started_at = datetime.now()
         try:
-            txt_sink = _open_txt_sink(
+            txt_sink, _ = _create_output_file(
                 console,
-                output_path,
-                started_at=started_at,
-                model_name=spec.repo_id,
-                input_name=input_path.name,
+                output,
+                lambda path: TxtSink(
+                    path,
+                    started_at=started_at,
+                    model_name=spec.repo_id,
+                    input_name=input_path.name,
+                ),
             )
         except OSError as exc:
-            console.print(_output_error_text(output_path, exc), soft_wrap=True)
+            console.print(_output_error_text(output.path, exc), soft_wrap=True)
             return 1
         sink = MultiSink([ConsoleSink(console), txt_sink])
         user_interrupt = threading.Event()
@@ -527,12 +551,12 @@ def run_recording(
     *,
     console: Console,
     output_dir: Path,
-    output_path: Path | None = None,
+    output: OutputTarget | None = None,
     stop_event: threading.Event | None = None,
 ) -> int:
     """AudioSource を wav に録音する。
 
-    `output_path` は `resolve_output_path` で決めた wav のパス。
+    `output` は起動時に決めた wav の作成先。
     未指定なら、開始時刻から `OUTPUT_NAME_FORMAT` で作り、`output_dir` に置く。
     """
     stop = stop_event if stop_event is not None else threading.Event()
@@ -543,21 +567,10 @@ def run_recording(
             return 1
 
         started_at = datetime.now()
-        wav_path = output_path or output_dir / (
-            f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{RECORDING_SUFFIX}"
-        )
+        default_path = output_dir / (f"{started_at.strftime(OUTPUT_NAME_FORMAT)}{RECORDING_SUFFIX}")
         try:
-            if output_path is None:
-                wav_path = resolve_output_path(console, output_dir, wav_path.stem, wav_path.suffix)
-            wav_path.parent.mkdir(parents=True, exist_ok=True)
-            while True:
-                try:
-                    writer = WavWriter(wav_path)
-                    break
-                except FileExistsError:
-                    wav_path = resolve_output_path(
-                        console, wav_path.parent, wav_path.stem, wav_path.suffix
-                    )
+            target = output or _resolve_target(console, default_path)
+            writer, wav_path = _create_output_file(console, target, WavWriter)
         except OSError as exc:
             console.print(error_text(f"wav を作成できません: {exc}"), soft_wrap=True)
             return 1
@@ -679,14 +692,14 @@ def start_cmd(
     console = _make_console()
     _require_windows(console)
     model_name = resolve_model(console, model)
-    txt_path = _resolve_named_output(console, output_dir, output_name, TRANSCRIPT_SUFFIX)
+    output = _resolve_named_output(console, output_dir, output_name, TRANSCRIPT_SUFFIX)
     source = _open_loopback_source(console, device)
     code = run_transcription(
         source,
         console=console,
         output_dir=output_dir,
         model_name=model_name,
-        output_path=txt_path,
+        output=output,
     )
     raise typer.Exit(code)
 
@@ -737,21 +750,19 @@ def transcribe_cmd(
 
     try:
         if output_name is None:
-            txt_path = _resolve_writable_output(
-                console, output_dir, filename.stem, TRANSCRIPT_SUFFIX
-            )
+            output = _resolve_writable_output(console, output_dir, filename.stem, TRANSCRIPT_SUFFIX)
         else:
-            txt_path = _resolve_named_output(console, output_dir, output_name, TRANSCRIPT_SUFFIX)
+            output = _resolve_named_output(console, output_dir, output_name, TRANSCRIPT_SUFFIX)
     except typer.Exit:
         source.close()
         raise
-    assert txt_path is not None
+    assert output is not None
 
     code = run_file_transcription(
         source,
         console=console,
         input_path=filename,
-        output_path=txt_path,
+        output=output,
         model_name=model_name,
     )
     raise typer.Exit(code)
@@ -766,7 +777,7 @@ def record_cmd(
     """システム音声を wav(16kHz・モノラル・16bit PCM)に録音する。文字起こしはしない。"""
     console = _make_console()
     _require_windows(console)
-    wav_path = _resolve_named_output(console, output_dir, output_name, RECORDING_SUFFIX)
+    output = _resolve_named_output(console, output_dir, output_name, RECORDING_SUFFIX)
     source = _open_loopback_source(console, device)
-    code = run_recording(source, console=console, output_dir=output_dir, output_path=wav_path)
+    code = run_recording(source, console=console, output_dir=output_dir, output=output)
     raise typer.Exit(code)

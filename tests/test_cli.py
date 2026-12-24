@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from loopscribe.audio.wasapi import OutputDeviceInfo, resolve_device
 from loopscribe.audio.wavfile import WavFileSource
-from loopscribe.cli import _handle_sigint, app, run_file_transcription
+from loopscribe.cli import OutputTarget, _handle_sigint, app, run_file_transcription
 from loopscribe.config import read_raw
 from loopscribe.errors import DeviceNotFoundError, FatalStartupError, ModelUnavailableError
 from loopscribe.models.kotoba import KotobaModel
@@ -184,7 +184,7 @@ def test_start_opens_loopback_source(monkeypatch: pytest.MonkeyPatch) -> None:
     models: list[str] = []
     monkeypatch.setattr(
         "loopscribe.cli.run_transcription",
-        lambda source, console, output_dir, model_name, output_path: models.append(model_name) or 0,
+        lambda source, console, output_dir, model_name, output: models.append(model_name) or 0,
     )
 
     result = runner.invoke(app, ["start", "--device", "Speakers"])
@@ -335,6 +335,66 @@ def test_start_numbers_file_created_while_loading_model(
     assert (tmp_path / "meeting.txt").read_text(encoding="utf-8") == "読み込み中に作られた"
     assert (tmp_path / "meeting_2.txt").is_file()
     assert "meeting_2.txt に保存します" in result.stdout
+
+
+@pytest.mark.parametrize("command", ["start", "transcribe", "record"])
+def test_renumbers_from_requested_name_when_numbered_file_appears(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    """起動時に選んだ `meeting_2` が作成前に作られたら、`meeting_2_2` でなく `meeting_3` にする。"""
+    suffix = ".wav" if command == "record" else ".txt"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / f"meeting{suffix}").write_bytes(b"existing")
+
+    def _create_numbered() -> None:
+        (out_dir / f"meeting_2{suffix}").write_bytes(b"created later")
+
+    args = [command, "-o", str(out_dir), "-n", "meeting"]
+    if command == "record":
+
+        class _Source(_EmptySource):
+            def open(self) -> None:
+                _create_numbered()
+
+        _patch_record(monkeypatch, _Source)
+    else:
+        _patch_start(monkeypatch, _FakeSpec(on_ensure=_create_numbered))
+    if command == "transcribe":
+        input_path = tmp_path / "input.wav"
+        _write_wav(input_path, seconds=1.0)
+        args.insert(1, str(input_path))
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 0
+    assert (out_dir / f"meeting_2{suffix}").read_bytes() == b"created later"
+    assert sorted(p.name for p in out_dir.iterdir()) == [
+        f"meeting{suffix}",
+        f"meeting_2{suffix}",
+        f"meeting_3{suffix}",
+    ]
+    assert f"meeting{suffix} は既にあるため、meeting_3{suffix} に保存します" in result.stdout
+
+
+@pytest.mark.parametrize("command", ["start", "record"])
+def test_numbers_dangling_symlink(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    suffix = ".wav" if command == "record" else ".txt"
+    link = tmp_path / f"meeting{suffix}"
+    link.symlink_to(tmp_path / "missing")
+    if command == "record":
+        _patch_record(monkeypatch)
+    else:
+        _patch_start(monkeypatch, _FakeSpec())
+
+    result = runner.invoke(app, [command, "-o", str(tmp_path), "-n", "meeting"])
+
+    assert result.exit_code == 0
+    assert link.is_symlink()
+    assert not (tmp_path / "missing").exists()
+    assert (tmp_path / f"meeting_2{suffix}").is_file()
 
 
 def _patch_record(monkeypatch: pytest.MonkeyPatch, source_factory=_EmptySource) -> list[str | None]:
@@ -598,7 +658,7 @@ def test_run_file_transcription_stopped_returns_130(
         WavFileSource(wav),
         console=console,
         input_path=wav,
-        output_path=tmp_path / "meeting.txt",
+        output=OutputTarget(tmp_path / "meeting.txt", tmp_path / "meeting.txt"),
         stop_event=stop,
     )
     assert code == 130
@@ -626,7 +686,7 @@ def test_run_file_transcription_write_failure_returns_1(
         WavFileSource(wav),
         console=console,
         input_path=wav,
-        output_path=tmp_path / "meeting.txt",
+        output=OutputTarget(tmp_path / "meeting.txt", tmp_path / "meeting.txt"),
     )
     assert code == 1
     output = stream.getvalue()
@@ -662,7 +722,7 @@ def test_run_file_transcription_broken_console_keeps_txt(
         WavFileSource(wav),
         console=console,
         input_path=wav,
-        output_path=tmp_path / "meeting.txt",
+        output=OutputTarget(tmp_path / "meeting.txt", tmp_path / "meeting.txt"),
     )
     assert code == 1
     assert "こんにちは" in (tmp_path / "meeting.txt").read_text(encoding="utf-8")
@@ -692,7 +752,7 @@ def test_run_file_transcription_read_failure_is_not_reported_as_finished(
         FailingSource(wav),
         console=console,
         input_path=wav,
-        output_path=tmp_path / "meeting.txt",
+        output=OutputTarget(tmp_path / "meeting.txt", tmp_path / "meeting.txt"),
     )
     assert code == 1
     assert "結果が欠けている可能性があります" in stream.getvalue()
@@ -776,7 +836,7 @@ def test_start_uses_config_default_model(
     models: list[str] = []
     monkeypatch.setattr(
         "loopscribe.cli.run_transcription",
-        lambda source, console, output_dir, model_name, output_path: models.append(model_name) or 0,
+        lambda source, console, output_dir, model_name, output: models.append(model_name) or 0,
     )
     runner.invoke(app, ["config", "default-model=kotoba"])
 
@@ -799,7 +859,7 @@ def test_start_warns_and_uses_small_when_config_is_invalid(
     models: list[str] = []
     monkeypatch.setattr(
         "loopscribe.cli.run_transcription",
-        lambda source, console, output_dir, model_name, output_path: models.append(model_name) or 0,
+        lambda source, console, output_dir, model_name, output: models.append(model_name) or 0,
     )
     config_file.write_text('default-model = "large"\n', encoding="utf-8")
 
