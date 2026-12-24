@@ -557,7 +557,9 @@ def test_wasapi_source_open_rejects_changed_device(
     monkeypatch.setattr("loopscribe.audio.wasapi._import_pyaudio", lambda: module)
     source = WasapiLoopbackSource(_device(index=5, name="Speakers"))
 
-    with pytest.raises(FatalStartupError, match=message):
+    with pytest.raises(FatalStartupError, match=message) as excinfo:
         source.open()
+    # 開始時の表示と同じ番号でも、対象のデバイスが分かるようにする
+    assert "[5] Speakers のループバックの番号 105" in str(excinfo.value)
     pa.open.assert_not_called()
     pa.terminate.assert_called_once()

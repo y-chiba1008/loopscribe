@@ -422,12 +422,13 @@ class WasapiLoopbackSource:
             actual = str(pa.get_device_info_by_index(index)["name"])
         except OSError as exc:
             raise FatalStartupError(
-                f"デバイス番号 {index}({expected})が見つかりません。"
+                f"{self.device_label} のループバックの番号 {index}({expected})が見つかりません。"
                 f"機器の構成が変わった可能性があります: {exc}"
             ) from exc
         if actual != expected:
             raise FatalStartupError(
-                f"デバイス番号 {index} が {expected} から {actual} に変わっています。"
+                f"{self.device_label} のループバックの番号 {index} が、"
+                f"{expected} から {actual} に変わっています。"
                 "機器の構成が変わった可能性があります。"
             )
 
