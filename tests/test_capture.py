@@ -146,3 +146,40 @@ def test_stop_stops_acquiring() -> None:
     _run(capture)
     # 停止の時点で取得済みだった1ブロックまで読んで終わる
     assert sum(s.size for s in received) == 4 * 160
+
+
+def test_capture_failure_flushes_resampler() -> None:
+    """取得が失敗しても、リサンプラに残った音声を渡す。"""
+    blocks = [np.zeros((4_800, 2), dtype=np.float32) for _ in range(10)]
+    totals: list[int] = []
+    for fail in (False, True):
+        received: list[NDArray[np.int16]] = []
+        source = _ListSource(blocks, sample_rate=48_000, fail=fail)
+        capture = AudioCapture(
+            source, received.append, stop_event=threading.Event(), on_warning=lambda _m: None
+        )
+        _run(capture)
+        totals.append(sum(s.size for s in received))
+    assert totals[1] == totals[0]
+
+
+def test_capture_converter_failure_finishes() -> None:
+    """変換の準備に失敗しても、`on_finish` を呼んで終わる(後段を待たせ続けない)。"""
+    warnings: list[str] = []
+    stop = threading.Event()
+    finished: list[bool] = []
+    source = _ListSource([])
+    source.channels = 0
+    capture = AudioCapture(
+        source,
+        lambda _s: None,
+        stop_event=stop,
+        on_warning=warnings.append,
+        on_finish=lambda: finished.append(True),
+    )
+    _run(capture)
+    assert capture.failed is True
+    assert stop.is_set()
+    assert len(warnings) == 1
+    assert finished == [True]
+    assert source.closed >= 1

@@ -224,7 +224,6 @@ class WasapiLoopbackSource:
         self._pa: Any | None = None
         self._stream: Any | None = None
         self._started = False
-        self._stream_error: BaseException | None = None
 
     @property
     def sample_rate(self) -> int:
@@ -246,25 +245,25 @@ class WasapiLoopbackSource:
             except queue.Empty:
                 # close() の途中なら、番兵が届くまで待つ(直前に積まれたブロックを落とさない)
                 # 後始末が固まった場合は打ち切り、取得済みの音声の処理に進めるようにする
-                if self._queue.empty() and (self._close_done.is_set() or self._close_timed_out()):
+                # 先に close の完了を確認してから、キューが空かを見る
+                # (逆の順だと、2つの確認の間に close() が終わった場合に、直前のブロックが落ちる)
+                if (self._close_done.is_set() or self._close_timed_out()) and self._queue.empty():
                     break
-                self._raise_if_stream_failed()
+                try:
+                    self._raise_if_stream_failed()
+                except RuntimeError:
+                    # 停止を確認するまでの間に届いたブロックは、読み切ってから失敗にする
+                    if self._queue.empty():
+                        raise
                 continue
 
             if item is _SENTINEL:
                 break
-            if isinstance(item, BaseException):
-                raise RuntimeError(f"音声の取得に失敗しました: {item}") from item
             if not isinstance(item, (bytes, bytearray)):
                 continue
             if not item:
                 continue
             yield self._bytes_to_block(bytes(item))
-
-        if self._stream_error is not None:
-            raise RuntimeError(
-                f"音声の取得に失敗しました: {self._stream_error}"
-            ) from self._stream_error
 
     def _close_timed_out(self) -> bool:
         with self._close_lock:
@@ -278,10 +277,6 @@ class WasapiLoopbackSource:
         with self._close_lock:
             if self._closed:
                 return
-            if self._stream_error is not None:
-                raise RuntimeError(
-                    f"音声の取得に失敗しました: {self._stream_error}"
-                ) from self._stream_error
             if self._stream is not None and not self._stream.is_active():
                 raise RuntimeError("音声ストリームが停止しました(デバイス切断の可能性)")
 
@@ -381,7 +376,7 @@ class WasapiLoopbackSource:
             return (None, 1)  # paComplete 相当のフォールバック
         if self._closed:
             return (None, pyaudio_mod.paComplete)
-        # _status 非ゼロはオーバーフロー等。切断は is_active 側で検知する。
+        # WASAPI は _status が常に0で、欠落を検出できない(Issue #86)。切断は is_active で検知する。
         if in_data:
             self._queue.put(in_data)
         return (None, pyaudio_mod.paContinue)
